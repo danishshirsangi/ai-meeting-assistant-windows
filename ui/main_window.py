@@ -3,7 +3,7 @@ import sys
 import re
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThreadPool, QTimer
+from PySide6.QtCore import Qt, QThreadPool, QTimer, QStandardPaths, QUrl
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -12,8 +12,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.answer_generator import AnswerGenerator
-from core.providers import active_provider, profile, make_client, PROVIDERS
-from core.user_settings import clean_key, config_dir
+from core.providers import discover_models, active_provider, profile, make_client, PROVIDERS
+from core.user_settings import clean_key, config_dir, migrate_keys
 from ui.hotkeys import Hotkeys
 from ui.shortcut_capture import ShortcutCapture
 from core.resume_rag import ResumeRAG
@@ -76,6 +76,13 @@ class MainWindow(QMainWindow):
         self.shortcuts = load_shortcuts()
         self.appearance = load_appearance()
         self._capture_privacy_state = 'off'
+        self.catalog_jobs = set()
+        self.catalog_versions = {}
+        self.migration_error = False
+        try:
+            migrate_keys(PROVIDERS)
+        except (OSError, ValueError):
+            self.migration_error = True
         self.provider = active_provider()
         self.gemini = make_client(self.provider, *profile(self.provider))
         self.rag = ResumeRAG(self.gemini, persist_dir=config_dir() / "vector_db_gemini")
@@ -147,16 +154,52 @@ class MainWindow(QMainWindow):
         finally:
             self._bind_keys()
 
+    def _refresh_models(self):
+        page = self.settings_page
+        code = page.provider.currentData()
+        try:
+            key = clean_key(page.api.text() or profile(code)[0] or "", code + "_API_KEY")
+        except ValueError as exc:
+            page.feedback(str(exc), True)
+            return
+        page.api_status.clear()
+        self._request_catalog(code, key)
+
+    def _request_catalog(self, code, key):
+        generation = self.catalog_versions.get(code, 0) + 1
+        self.catalog_versions[code] = generation
+        worker = FunctionWorker(discover_models, code, key, generation)
+        self.catalog_jobs.add(worker)
+        worker.signals.result.connect(self._catalog_ready)
+        worker.signals.finished.connect(self._catalog_finished)
+        if self.settings_page.provider.currentData() == code:
+            self.settings_page.catalog_status.setText("Checking available models…")
+        self.pool.start(worker)
+
+    def _catalog_finished(self, worker):
+        self.catalog_jobs.discard(worker)
+
+    def _catalog_ready(self, result):
+        code, generation, names = result
+        if self._closing or generation != self.catalog_versions.get(code):
+            return
+        page = self.settings_page
+        if names:
+            page.catalogs[code] = names
+            page.update_models(code)
+        elif page.provider.currentData() == code:
+            page.catalog_status.setText("Couldn’t refresh. Check your key or enter a model ID.")
+
     def _replace_api_key(self, key, check=True):
         if self._transcribing or self._active_workers or (self.audio and self.audio.is_recording):
             raise ValueError("Finish the current operation first.")
         page = self.settings_page
         code = page.provider.currentData()
-        key = clean_key(key, code + "_API_KEY")
-        candidate = make_client(code, key, page.model.text().strip())
+        key = clean_key(key or profile(code)[0] or "", code + "_API_KEY")
+        candidate = make_client(code, key, page.model.currentText().strip())
         self._checking = (code, candidate)
         page.show_key.setChecked(False)
-        for field in (page.provider, page.api, page.model, page.paste, page.save_provider):
+        for field in (page.provider, page.api, page.model, page.paste, page.refresh_button, page.save_provider):
             field.setEnabled(False)
         self._set_status("Checking connection…")
         worker = FunctionWorker(candidate.health)
@@ -167,7 +210,7 @@ class MainWindow(QMainWindow):
     def _finish_check(self, message, error=False):
         self._checking = None
         page = self.settings_page
-        for field in (page.provider, page.api, page.model, page.paste, page.save_provider):
+        for field in (page.provider, page.api, page.model, page.paste, page.refresh_button, page.save_provider):
             field.setEnabled(True)
         self._set_status(message, error)
         page.feedback(message, error)
@@ -185,7 +228,9 @@ class MainWindow(QMainWindow):
         self.provider, self.gemini = code, candidate
         self.rag.embedding_client = candidate
         self.generator = AnswerGenerator(candidate, self.rag)
+        self.settings_page.api.set_saved(candidate.api_key)
         self._finish_check(PROVIDERS[code][0] + " · Key saved")
+        self._request_catalog(code, candidate.api_key)
         if self.setup_step == 1:
             self._close_settings()
 
@@ -217,10 +262,18 @@ class MainWindow(QMainWindow):
 
     def start_setup(self):
         """Offer missing setup steps once per launch in the existing window."""
+        for code in PROVIDERS:
+            key, _ = profile(code)
+            if key:
+                self._request_catalog(code, key)
         if self.gemini.api_key and self.rag.resume_name():
+            if self.migration_error:
+                self._set_status("Old keys could not be encrypted. Check folder permissions.", True)
             return
         self._open_settings(api_tab=True)
         self._set_step(2 if self.gemini.api_key else 1)
+        if self.migration_error:
+            self.settings_page.feedback("Could not encrypt old keys. Check file permissions before continuing.", True)
 
     def _set_step(self, step):
         self.setup_step = step
@@ -235,7 +288,7 @@ class MainWindow(QMainWindow):
             self._set_status("Resume is optional")
 
     def _dismiss_lists(self):
-        for field in (self.microphone, self.settings_page.provider):
+        for field in (self.microphone, self.settings_page.provider, self.settings_page.model):
             if field.options is not None:
                 field.hidePopup()
 
@@ -403,6 +456,9 @@ class MainWindow(QMainWindow):
                                          self._replace_api_key, self._close_settings,
                                          apply_appearance=self._save_appearance)
         self.settings_page.attach.clicked.connect(self.upload_resume)
+        self.settings_page.refresh_models.connect(self._refresh_models)
+        self.settings_page.drop_zone.selected.connect(self._index_resume)
+        self.settings_page.drop_zone.rejected.connect(self._invalid_drop)
         self.settings_scroll = QScrollArea()
         self.settings_page.tabs.currentChanged.connect(self._tab_changed)
         self.settings_scroll.setWidgetResizable(True)
@@ -543,6 +599,11 @@ class MainWindow(QMainWindow):
         picker = QFileDialog(self, "Select resume", str(Path.home()),
                              "Documents (*.pdf *.docx *.txt *.md)")
         picker.setOption(QFileDialog.Option.DontUseNativeDialog)
+        places = QStandardPaths.StandardLocation
+        shortcuts = [QStandardPaths.writableLocation(location) for location in
+                     (places.DownloadLocation, places.DocumentsLocation, places.DesktopLocation, places.HomeLocation)]
+        picker.setSidebarUrls([QUrl.fromLocalFile(path) for path in dict.fromkeys(shortcuts) if path]
+                              + [QUrl("file:")])
         picker.setFileMode(QFileDialog.FileMode.ExistingFile)
         picker.setWindowFlags(Qt.WindowType.Widget)
         picker.setStyleSheet("""
@@ -581,12 +642,18 @@ class MainWindow(QMainWindow):
         self.pages.removeWidget(picker)
         picker.deleteLater()
 
+    def _invalid_drop(self, message):
+        self.settings_page.display_resume(self.rag.resume_name(), message, True)
+
     def _index_resume(self, path):
+        if self._checking:
+            self._invalid_drop("Finish checking the provider before attaching your resume.")
+            return
         if self._uploading or not path:
             return
         self._uploading = True
         self.upload.setEnabled(False)
-        self.settings_page.attach.setEnabled(False)
+        self.settings_page.drop_zone.setEnabled(False)
         self.settings_page.display_resume(self.rag.resume_name(), "Reading resume…")
         self.audio_hint.setStyleSheet("")
         self.audio_hint.clear()
@@ -599,7 +666,7 @@ class MainWindow(QMainWindow):
     def _resume_done(self, count):
         self._uploading = False
         self.upload.setEnabled(True)
-        self.settings_page.attach.setEnabled(True)
+        self.settings_page.drop_zone.setEnabled(True)
         self.settings_page.display_resume(self.rag.resume_name(), "Resume ready")
         if self.setup_step == 2:
             self._close_settings()
@@ -614,7 +681,7 @@ class MainWindow(QMainWindow):
         self.audio_hint.setText(error.removeprefix("ValueError: ")[:220] if error.startswith("ValueError:")
                                 else "Could not index this resume. Check provider access and try again.")
 
-        self.settings_page.attach.setEnabled(True)
+        self.settings_page.drop_zone.setEnabled(True)
         self.settings_page.display_resume(self.rag.resume_name(), self.audio_hint.text(), True)
 
     def ask(self):

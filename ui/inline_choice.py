@@ -8,8 +8,23 @@ class InlineChoice(QComboBox):
         super().__init__(parent)
         self.options = None
 
+    def mousePressEvent(self, event):
+        # Own the whole click. QComboBox's native popup handling can restore
+        # the old selection on release after a custom list was opened.
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.showPopup()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
     def showPopup(self):
-        if self.options or not self.count() or not self.isEnabled():
+        if self.options is not None or not self.count() or not self.isEnabled():
             return
         root = self.window()
         choices = self.options = QListWidget(root)
@@ -17,7 +32,7 @@ class InlineChoice(QComboBox):
         choices.setAccessibleName(self.accessibleName() + " options")
         choices.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         choices.addItems([self.itemText(i) for i in range(self.count())])
-        choices.setCurrentRow(self.currentIndex())
+        choices.setCurrentRow(max(0, self.currentIndex()))
         point = self.mapTo(root, QPoint(0, 0))
         width = min(root.width() - 20, max(220, self.width()))
         x = max(10, min(point.x(), root.width() - width - 10))
@@ -52,7 +67,7 @@ class InlineChoice(QComboBox):
             choices, self.options = self.options, None
             choices.hide()
             choices.deleteLater()
-        super().hidePopup()
+
 
     def eventFilter(self, obj, event):
         options = self.options
@@ -70,8 +85,11 @@ class InlineChoice(QComboBox):
         if kind == QEvent.Type.Wheel and not inside:
             self.hidePopup()
             return True
-        if kind == QEvent.Type.FocusIn and not inside and isinstance(obj, QWidget):
+        if kind == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
             self.hidePopup()
+            self.setFocus()
+            self.focusNextPrevChild(event.key() == Qt.Key.Key_Tab)
+            return True
         if kind in (QEvent.Type.Hide, QEvent.Type.Resize, QEvent.Type.Move,
                     QEvent.Type.WindowDeactivate, QEvent.Type.WindowStateChange) and (
                         obj is self or obj is self.window()):

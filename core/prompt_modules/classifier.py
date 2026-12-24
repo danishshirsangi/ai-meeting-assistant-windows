@@ -4,11 +4,15 @@ import re
 
 
 _PATTERNS = {
+    "gcp_data": re.compile(
+        r"\b(gcp|google cloud|big\s*query|bq|pub[ /-]*sub|dataflow|dataproc|datastream|"
+        r"dataform|apache beam|cloud composer|gcs|dataplex|google cloud storage|biglake)\b", re.I
+    ),
     "data_engineering": re.compile(
         r"\b(data engineer(?:ing)?|etl|elt|data pipeline|ingestion|cdc|change data capture|"
         r"data warehouse|data lake|lakehouse|data modeling|data modelling|orchestrat(?:ion|e)|"
         r"batch processing|stream processing|data quality|incremental load|watermark|"
-        r"bigquery|pub\s*sub|dataflow|cloud composer|redshift|snowflake|dbt)\b", re.I
+        r"big\s*query|pub[ /-]*sub|gcs|dataform|apache beam|dataflow|cloud composer|redshift|snowflake|dbt)\b", re.I
     ),
     "sql": re.compile(
         r"\b(sql|query|cte|window function|join|group by|having|subquery|index(?:ing)?|"

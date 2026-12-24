@@ -1,10 +1,7 @@
 import logging
 import os
 import time
-import sys
-from pathlib import Path
 
-from dotenv import load_dotenv
 from core.user_settings import saved_api_key
 from google import genai
 from google.genai import types
@@ -21,23 +18,12 @@ class GeminiClient:
     EMBEDDING_DIMENSIONS = 768
 
     def __init__(self, api_key=None, chat_model=None, embedding_model=None):
-        project_root = Path(__file__).resolve().parents[1]
-        config_path = Path(sys.executable).resolve().parent / "data" / ".env" if (getattr(sys, "frozen", False) or getattr(sys, "assistant_portable", False)) else project_root / ".env"
-        load_dotenv(config_path, override=False)
-
         self.api_key = api_key or saved_api_key() or os.getenv("GEMINI_API_KEY")
-        configured_model = chat_model or os.getenv("GEMINI_MODEL")
-        # The previous experiment defaulted to 3.8 Flash, whose free-tier
-        # output tokens are not available. Migrate that default to Flash-Lite.
-        if configured_model == "gemini-3.8-flash":
-            logger.warning(
-                "Switching previous Gemini 3.8 Flash setting to %s for free-tier output access",
-                self.DEFAULT_CHAT_MODEL,
-            )
-            configured_model = None
-        self.chat_model = configured_model or self.DEFAULT_CHAT_MODEL
+        self.chat_model = (chat_model or saved_api_key("GEMINI_MODEL")
+                           or os.getenv("GEMINI_MODEL") or self.DEFAULT_CHAT_MODEL)
         self.embedding_model = (
             embedding_model
+            or saved_api_key("GEMINI_EMBEDDING_MODEL")
             or os.getenv("GEMINI_EMBEDDING_MODEL")
             or self.DEFAULT_EMBEDDING_MODEL
         )
@@ -52,9 +38,7 @@ class GeminiClient:
     def _require_client(self):
         if self.client is None:
             raise RuntimeError(
-                "Gemini API key not found. Add GEMINI_API_KEY=your_key to the "
-                "project's .env file, then restart Interview Copilot. Create a key "
-                "at https://aistudio.google.com/apikey."
+                "Gemini API key not found. Add your key in Settings under AI providers."
             )
         return self.client
 
@@ -127,7 +111,8 @@ class GeminiClient:
         config = types.GenerateContentConfig(
             system_instruction=system_instruction or None,
             max_output_tokens=8192,
-            thinking_config=types.ThinkingConfig(thinking_level="minimal"),
+            thinking_config=(types.ThinkingConfig(thinking_level="minimal")
+                             if self.chat_model == self.DEFAULT_CHAT_MODEL else None),
         )
 
         started = time.monotonic()
@@ -145,7 +130,7 @@ class GeminiClient:
 
         logger.info(
             "Starting Gemini request: model=%s, prompt_chars=%s, "
-            "max_output_tokens=%s, thinking=minimal",
+            "max_output_tokens=%s",
             self.chat_model,
             len(prompt),
             config.max_output_tokens,
@@ -202,7 +187,7 @@ class GeminiClient:
                     all_parts.extend(attempt_parts)
                 if partial_text and interruption_retries < 1:
                     interruption_retries += 1
-                    logger.exception(
+                    logger.warning(
                         "Gemini stream interrupted after %s characters; "
                         "attempting one continuation",
                         len(partial_text),
@@ -214,7 +199,7 @@ class GeminiClient:
                     if on_stage:
                         on_stage("Connection interrupted · continuing your answer (retry 1/1)…")
                     continue
-                logger.exception(
+                logger.warning(
                     "Gemini request failed; partial response length=%s",
                     sum(len(part) for part in all_parts),
                 )

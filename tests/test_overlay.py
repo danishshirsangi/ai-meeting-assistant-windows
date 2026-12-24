@@ -12,6 +12,9 @@ from ui.hotkeys import key_codes
 
 @pytest.fixture
 def window(qt_app, monkeypatch, tmp_path):
+    def offline(*args, **kwargs):
+        raise providers.requests.ConnectionError("Offline test")
+    monkeypatch.setattr(providers.requests, "get", offline)
     monkeypatch.setattr(user_settings, "config_dir", lambda: tmp_path)
     monkeypatch.setattr(ui, "config_dir", lambda: tmp_path)
     monkeypatch.setattr(ui, "profile", lambda name: (None, "gemini-test"))
@@ -327,3 +330,112 @@ def test_setup_success(window, tmp_path, qt_app):
     qt_app.processEvents()
     assert window.setup_step is None
     assert window.pages.currentWidget() is window.workspace_page
+
+
+@pytest.mark.parametrize("provider", list(providers.PROVIDERS))
+def test_provider_click_and_reopen(window, qt_app, provider):
+    window._open_settings(api_tab=True)
+    qt_app.processEvents()
+    page = window.settings_page
+    combo = page.provider
+    QTest.mouseClick(combo, Qt.MouseButton.LeftButton)
+    qt_app.processEvents()
+    choices = combo.options
+    item = choices.item(combo.findData(provider))
+    choices.scrollToItem(item)
+    QTest.mouseClick(choices.viewport(), Qt.MouseButton.LeftButton,
+                     pos=choices.visualItemRect(item).center())
+    qt_app.processEvents()
+    assert combo.currentData() == provider
+    assert page.model.currentText() == providers.PROVIDERS[provider][1]
+    page.tabs.setCurrentIndex(2)
+    page.tabs.setCurrentIndex(1)
+    assert combo.currentData() == provider
+
+
+def test_catalog_order_and_key_field(window, qt_app):
+    window._open_settings(api_tab=True)
+    page = window.settings_page
+    page.provider.setCurrentIndex(page.provider.findData("GROQ"))
+    page.api.set_saved("test-secret-ABC123")
+    assert page.api.text() == "" and page.api.placeholderText().startswith("*")
+    page.show_key.trigger()
+    assert page.api.saved_suffix == "ABC123"
+    assert page.api.echoMode() == ui.QLineEdit.EchoMode.Password
+    window.catalog_versions.update(GROQ=2, GEMINI=1)
+    window._catalog_ready(("GEMINI", 1, ["different"]))
+    window._catalog_ready(("GROQ", 2, ["new", "model-2"]))
+    window._catalog_ready(("GROQ", 1, ["wrong"]))
+    assert page.model.findText("new") >= 0
+    assert page.model.findText("wrong") == page.model.findText("different") == -1
+    page.model.showPopup()
+    choices = page.model.options
+    point = choices.visualItemRect(choices.item(1)).center()
+    QTest.mouseClick(choices.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert page.model.currentText() == "new"
+    window._toggle_window_visibility()
+    assert not page.show_key.isChecked()
+
+
+def test_completed_setup_on_relaunch(window, qt_app, tmp_path, monkeypatch):
+    user_settings.save_api_key("test-credential", "GROQ_API_KEY", "saved-model")
+    path = tmp_path / "resume.md"
+    path.write_text("Python and SQL")
+    window.rag.embedding_client = object()
+    window.rag.add_file(path)
+    monkeypatch.setattr(ui, "profile", providers.profile)
+    second = ui.MainWindow()
+    seen = []
+    monkeypatch.setattr(second, "_request_catalog", lambda code, key: seen.append(code))
+    second.show()
+    second.start_setup()
+    assert "GROQ" in seen
+    assert second.provider == "GROQ" and second.gemini.chat_model == "saved-model"
+    assert second.pages.currentWidget() is second.workspace_page
+    second.close()
+    second.deleteLater()
+
+
+def test_resume_drop(window, qt_app, tmp_path):
+    from PySide6.QtCore import QMimeData, QUrl, QPointF
+    from PySide6.QtGui import QDropEvent
+    window.gemini.api_key = None
+    window.start_setup()
+    page = window.settings_page
+    page.back.click()
+    path = tmp_path / "my resume.txt"
+    path.write_text("GCP engineer")
+    data = QMimeData()
+    def drop(urls):
+        data.setUrls(urls)
+        event = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, data,
+                           Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        page.drop_zone.dropEvent(event)
+        return event.isAccepted()
+    url = QUrl.fromLocalFile(str(path))
+    assert not drop([url, url])
+    assert not drop([QUrl("https://example.com/cv.pdf")])
+    assert not drop([QUrl.fromLocalFile(str(tmp_path))])
+    assert drop([url])
+    assert window.pool.waitForDone(5000)
+    qt_app.processEvents()
+    assert window.rag.resume_name() == path.name
+    assert window.setup_step is None
+
+
+def test_picker_shortcuts(window, qt_app, tmp_path, monkeypatch):
+    folders = {}
+    locations = ui.QStandardPaths.StandardLocation
+    for place in (locations.DownloadLocation, locations.DocumentsLocation,
+                  locations.DesktopLocation, locations.HomeLocation):
+        folder = tmp_path / place.name
+        folder.mkdir()
+        folders[place] = str(folder)
+    monkeypatch.setattr(ui.QStandardPaths, "writableLocation", lambda name: folders[name])
+    window._toggle_tools()
+    window.upload_resume()
+    picker = window.pages.currentWidget()
+    urls = [url.toLocalFile() for url in picker.sidebarUrls()]
+    from pathlib import Path
+    assert [Path(url) for url in urls[:3]] == [Path(f) for f in list(folders.values())[:3]]
+    picker.reject()

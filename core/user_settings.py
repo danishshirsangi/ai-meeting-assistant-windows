@@ -4,9 +4,13 @@ import re
 import sys
 from pathlib import Path
 
-from dotenv import dotenv_values, set_key
+from io import StringIO
+from tempfile import NamedTemporaryFile
+from dotenv import dotenv_values
+from dotenv.parser import parse_stream
+from core.key_storage import protect, recover, PREFIX
 
-DEFAULT_SHORTCUTS = {"record": "Ctrl+Alt+R", "visibility": "Alt+Q"}
+DEFAULT_SHORTCUTS = {"record": "Alt+S", "visibility": "Alt+Q"}
 MODIFIERS = ("Ctrl", "Alt", "Shift")
 
 
@@ -19,7 +23,7 @@ def config_dir():
 def normalize_shortcut(value):
     parts = [part.strip().lower() for part in value.split("+")]
     if len(parts) < 2 or len(set(parts)) != len(parts):
-        raise ValueError("Use at least one modifier and one key, e.g. Ctrl+Alt+R.")
+        raise ValueError("Use at least one modifier and one key, e.g. Alt+S.")
     mods = parts[:-1]
     key = parts[-1]
     if any(mod not in {"ctrl", "alt", "shift"} for mod in mods):
@@ -64,7 +68,53 @@ def save_shortcuts(shortcuts):
 
 
 def saved_api_key(name="GEMINI_API_KEY"):
-    return dotenv_values(config_dir() / ".env", interpolate=False).get(name) or None
+    try:
+        value = dotenv_values(config_dir() / ".env", interpolate=False, encoding="utf-8-sig").get(name)
+    except (OSError, UnicodeError):
+        return None
+    if value and name.endswith("_API_KEY"):
+        return recover(name, value)
+    return value or None
+
+
+def migrate_keys(providers):
+    """Encrypt legacy entries in a single atomic rewrite, preserving unrelated settings."""
+    path = config_dir() / ".env"
+    if not path.exists():
+        return
+    fields = {code + "_API_KEY" for code in providers}
+    _update_config({}, fields)
+
+
+def _update_config(pairs, migrate=()):
+    folder = config_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / ".env"
+    source = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+    rows = []
+    updated = False
+    for binding in parse_stream(StringIO(source)):
+        name, value = binding.key, binding.value
+        if name in pairs:
+            continue
+        if name in migrate and value and not value.startswith(PREFIX):
+            rows.append(f"{name}={protect(name, value)}\n")
+            updated = True
+        else:
+            rows.append(binding.original.string)
+    if not pairs and not updated:
+        return
+    output = "".join(rows)
+    if output and not output.endswith("\n"):
+        output += "\n"
+    output += "".join(f"{k}={v}\n" for k, v in pairs.items())
+    with NamedTemporaryFile(dir=folder, delete=False) as temp:
+        temporary = Path(temp.name)
+    try:
+        temporary.write_text(output, encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def clean_key(value, name="GEMINI_API_KEY"):
@@ -82,22 +132,15 @@ def clean_key(value, name="GEMINI_API_KEY"):
 
 def save_api_key(key, name="GEMINI_API_KEY", model=None):
     key = clean_key(key, name)
-    folder = config_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / ".env"
-    temporary = folder / ".env.tmp"
-    try:
-        temporary.write_bytes(path.read_bytes() if path.exists() else b"")
-        pairs = {name: key}
-        if model:
-            pairs[name.removesuffix("_API_KEY") + "_MODEL"] = model
-            pairs["ASSISTANT_PROVIDER"] = name.removesuffix("_API_KEY")
-        for field, value in pairs.items():
-            if not set_key(str(temporary), field, value)[0]:
-                raise OSError("Could not save API settings.")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    if not re.fullmatch(r"[A-Z0-9_]+_API_KEY", name):
+        raise ValueError("Invalid provider.")
+    pairs = {name: protect(name, key)}
+    if model:
+        if not re.fullmatch(r"[\w.:/-]{1,160}", model):
+            raise ValueError("Invalid model ID.")
+        pairs[name.removesuffix("_API_KEY") + "_MODEL"] = model
+        pairs["ASSISTANT_PROVIDER"] = name.removesuffix("_API_KEY")
+    _update_config(pairs)
 
 
 DEFAULT_APPEARANCE = {"transparency": 50, "restore_on_hover": False}

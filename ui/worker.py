@@ -37,7 +37,8 @@ class FunctionWorker(QRunnable):
                 kwargs["on_stage"] = self.signals.stage.emit
             result = self.fn(*self.args, **kwargs)
         except Exception as exc:
-            logger.exception("Background task failed: %s", getattr(self.fn, "__qualname__", repr(self.fn)))
+            logger.error("Background task failed in %s (%s)",
+                         getattr(self.fn, "__qualname__", "worker"), type(exc).__name__)
             self.signals.error.emit(f"{type(exc).__name__}: {exc}")
         else:
             self.signals.result.emit(result)

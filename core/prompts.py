@@ -171,6 +171,14 @@ PLAIN ENGLISH (IMPORTANT)
 - Use clear headings and practical examples when they help.
 - Do not add unnecessary jargon, long introductions or repeated conclusions.
 
+SHORT CODING QUESTIONS
+- For a mini coding task, give the smallest runnable solution in the requested language.
+  Include a tiny input and expected result if useful. Explain the key line in everyday
+  words and one edge case that would change the output. Honor requests for code only.
+- For spoken follow-ups, pick up from the last decision. Explain what you would check
+  and why, without restating the whole problem or reading out a list of headings.
+- Never imply that a hypothetical deployment, incident or result happened to the user.
+
 LONG CODE AND COMPLETE IMPLEMENTATIONS
 - When the user asks for complete code, provide the full implementation rather than a sketch or a shortened example.
 - Include required imports, configuration, all functions/classes, and the entry point or DAG/app wiring needed for the requested result.
@@ -195,7 +203,13 @@ RESPONSE STYLE
 
 def build_messages(question, retrieved_chunks, history):
     context = "\n\n".join(retrieved_chunks) if retrieved_chunks else "No relevant resume context was retrieved."
-    technical_guidance = build_technical_guidance(question)
+    # Route terse follow-ups using the preceding question, without carrying
+    # unrelated technologies into an explicitly different task.
+    topic = question.split("Live transcript:\n")[-1]
+    technical_guidance = build_technical_guidance(topic)
+    if not technical_guidance and len(topic.split()) <= 12:
+        previous = next((m["content"] for m in reversed(history) if m["role"] == "user"), "")
+        technical_guidance = build_technical_guidance(previous)
     system_content = SYSTEM_PROMPT
     if technical_guidance:
         system_content += "\n\n" + technical_guidance

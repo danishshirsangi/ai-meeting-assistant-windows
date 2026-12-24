@@ -86,3 +86,53 @@ class ChatClient:
         if on_chunk:
             on_chunk(answer)
         return answer
+
+
+def fetch_models(provider, key):
+    """List text-generation candidates without generating content or following redirects."""
+    if not key:
+        return []
+    root = PROVIDERS[provider][2]
+    params = {}
+    if provider == "GEMINI":
+        root = "https://generativelanguage.googleapis.com/v1beta"
+        headers = {"x-goog-api-key": key}
+        params["pageSize"] = 100
+    elif provider == "ANTHROPIC":
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+        params["limit"] = 100
+    else:
+        headers = {"Authorization": "Bearer " + key}
+    names = set()
+    for _ in range(10):
+        result = requests.get(root + "/models", headers=headers, params=dict(params),
+                              timeout=(4, 10), allow_redirects=False)
+        if result.status_code != 200:
+            raise ValueError("Model list unavailable.")
+        data = result.json()
+        for item in data.get("models" if provider == "GEMINI" else "data", []):
+            if provider == "GEMINI" and "generateContent" not in item.get("supportedGenerationMethods", []):
+                continue
+            modalities = (item.get("architecture") or {}).get("output_modalities")
+            if modalities and "text" not in modalities:
+                continue
+            name = (item.get("id") or item.get("name") or "").removeprefix("models/")
+            if not re.fullmatch(r"[\w.:/-]{1,160}", name):
+                continue
+            if re.search(r"embed|moderation|whisper|transcri|dall-e|image|realtime|audio|tts|rerank|speech|veo-|imagen-|robotics|computer-use", name, re.I):
+                continue
+            names.add(name)
+        if provider == "GEMINI" and data.get("nextPageToken"):
+            params["pageToken"] = data["nextPageToken"]
+        elif data.get("has_more") and data.get("last_id"):
+            params["after_id" if provider == "ANTHROPIC" else "after"] = data["last_id"]
+        else:
+            break
+    return sorted(names, key=str.casefold)
+
+
+def discover_models(provider, key, generation):
+    try:
+        return provider, generation, fetch_models(provider, key)
+    except (ValueError, TypeError, AttributeError, requests.RequestException):
+        return provider, generation, []

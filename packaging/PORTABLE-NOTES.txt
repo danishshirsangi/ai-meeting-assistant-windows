@@ -14,12 +14,13 @@ The shield shows a check when Windows accepts capture protection. A dash means o
 An exclamation mark means unavailable. Verify protection with your own sharing software.
 Appearance adjusts the background only while protection is on. Settings stay opaque.
 
-Alt+Q hides or restores. Ctrl+Alt+R starts and stops recording from the workspace.
+Alt+Q hides or restores. Alt+S starts and stops recording from the workspace.
 Open Keyboard Shortcuts to check availability on this PC and change either shortcut.
 Shortcuts pause while entering a new shortcut. Recording continues while hidden.
 Get consent before recording. First transcription needs internet to download Whisper.
 
-Keys and the resume index are stored locally without encryption in data. Do not share a used folder.
+Windows encrypts keys for this account on this PC. Keep the data folder to reuse setup.
+The resume index is stored locally without encryption in data. Do not share a used folder.
 Gemini uses cloud embeddings when configured. Other providers use local keyword lookup.
 Questions, transcripts, recent chat and selected resume text go to the selected provider.
 Changing provider resets outgoing context. History stays visible until you exit. Close the app and remove data/vector_db_gemini

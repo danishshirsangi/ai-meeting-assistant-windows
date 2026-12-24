@@ -13,7 +13,7 @@ The Windows repository is maintained separately from the [macOS application](htt
 - Record microphone and Windows speaker output using WASAPI loopback.
 - Transcribe both tracks locally with faster-whisper.
 - Stream generated answers into the UI and revisit previous questions during the current session.
-- Global shortcuts: `Ctrl + Alt + R` to record/stop and `Alt + Q` to hide/restore the window.
+- Global shortcuts: `Alt + S` to record/stop and `Alt + Q` to hide/restore the window.
 - Best-effort Windows capture exclusion using `SetWindowDisplayAffinity`.
 
 ## Audio workflow and limitations
@@ -86,18 +86,18 @@ python -m pip install -r requirements-audio-windows.txt
 
 The audio dependencies include faster-whisper and CTranslate2, so installation may download sizeable packages.
 
-### 5. Configure Gemini
+### 5. Configure a provider
 
-Create the local environment file:
+Launch the app and enter a key in Settings → AI providers. Choose a model and save.
+Windows encrypts keys using current-user DPAPI. Older plaintext entries for supported
+providers are migrated on startup. Keep the same writable data directory, Windows account
+and computer to reuse them. A copy on another computer may need fresh credentials.
+The eye reveals only the last six characters for six seconds. Leave the field untouched
+when changing only the model. Never share configured folders or commit credentials.
 
-```powershell
-Copy-Item .env.example .env
-notepad .env
-```
-
-Replace `your_google_ai_studio_api_key` with your own Gemini API key. Keep the configured model names unless you intentionally want to use another model supported by your API project.
-
-**Never commit or share `.env`.** It is excluded by `.gitignore`. If a key is exposed, revoke it in Google AI Studio and create a new one.
+At launch the app requests model catalogs for configured providers without generating
+answers. Refresh can use a new key before saving. Catalogs are suggestions, since model
+availability and chat support depend on the account. An offline launch keeps your selection.
 
 ### 6. Test the Gemini connection
 
@@ -146,9 +146,9 @@ The database contains extracted text chunks and their embeddings, not a copy of 
 
 ### Record a meeting
 
-- Press `Ctrl + Alt + R` or click **Start recording**.
+- Press `Alt + S` or click **Start recording**.
 - Speak into the selected microphone while meeting participants speak through the default Windows output device.
-- Press `Ctrl + Alt + R` again or click **Stop recording**.
+- Press `Alt + S` again or click **Stop recording**.
 - Wait for local transcription and Gemini answer generation.
 
 ### Hide and restore the window
@@ -198,7 +198,7 @@ ai-meeting-assistant-windows/
 
 **Gemini API key missing**
 
-Check that `.env` is in the repository root and contains a valid `GEMINI_API_KEY=...` value. Restart the app after editing it.
+Enter your key in Settings → AI providers and choose Save and check connection.
 
 **Gemini unavailable**
 
@@ -224,7 +224,7 @@ Ensure the first model download can reach Hugging Face. The model cache normally
 
 **Global shortcuts do not work**
 
-Use the on-screen controls and check whether another application or security tool is intercepting `Ctrl + Alt + R` or `Alt + Q`.
+Use the on-screen controls and check whether another application or security tool is intercepting `Alt + S` or `Alt + Q`.
 
 ## Development checks
 
@@ -294,4 +294,4 @@ Claude, OpenAI, Gemini, Groq, OpenRouter, Mistral, Cerebras and DeepSeek use sep
 Model IDs are editable. Generation may require credits even when a connection check succeeds.
 Gemini supports streaming and semantic indexing. Other providers return a complete answer
 and use local keyword retrieval. Relevant resume excerpts are shared with the active provider.
-API keys and the resume database are unencrypted. Do not redistribute a configured directory.
+The local resume database remains unencrypted. Do not redistribute a configured directory.

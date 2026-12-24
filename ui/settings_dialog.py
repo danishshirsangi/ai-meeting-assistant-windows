@@ -1,8 +1,9 @@
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QIcon, QColor, QPainter, QPen, QFont
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QIcon
 from core.providers import PROVIDERS, profile, active_provider
 from ui.inline_choice import InlineChoice
-from ui.window_chrome import glyph
+from ui.window_chrome import glyph, icon
+from ui.settings_controls import KeyField, ResumeDrop, AppearancePreview
 from ui.shortcut_capture import ShortcutCapture
 from PySide6.QtWidgets import (
     QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QSlider, QFrame,
@@ -12,36 +13,9 @@ from PySide6.QtWidgets import (
 from core.user_settings import DEFAULT_SHORTCUTS, validate_shortcuts, DEFAULT_APPEARANCE, normalize_appearance
 
 
-class AppearancePreview(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.amount = 50
-        self.setMinimumHeight(165)
-        self.setAccessibleName("Workspace appearance preview")
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.scale(self.width() / 320, self.height() / 165)
-        painter.setPen(QPen(QColor("#36664a"), 1))
-        painter.setBrush(QColor("#071710"))
-        painter.drawRoundedRect(1, 1, 318, 163, 9, 9)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#526b80"))
-        painter.drawRoundedRect(15, 12, 290, 142, 8, 8)
-        painter.setBrush(QColor("#7897a5"))
-        for y in range(22, 150, 18):
-            painter.drawRoundedRect(26, y, 230, 6, 2, 2)
-        painter.setBrush(QColor(0, 0, 0, round(255 * (1 - self.amount / 100))))
-        painter.drawRoundedRect(55, 20, 210, 70, 8, 8)
-        painter.setPen(QColor("#ffffff"))
-        painter.setFont(QFont("Segoe UI", 10))
-        painter.drawText(67, 43, "Answer")
-        painter.drawText(67, 69, "Here’s how I’d start…")
-        painter.end()
-
-
 class SettingsPage(QWidget):
+    refresh_models = Signal()
+
     def __init__(self, shortcuts, api_key, apply_shortcuts, apply_key, go_back, parent=None, apply_appearance=None):
         super().__init__(parent)
         self.apply_shortcuts = apply_shortcuts
@@ -56,11 +30,12 @@ class SettingsPage(QWidget):
         back.setIcon(glyph("back"))
         back.setObjectName("settingsBackButton")
         back.clicked.connect(go_back)
-        header.addWidget(back)
+        self.header = header
         self.heading = title = QLabel("Settings")
         title.setObjectName("appTitle")
         header.addWidget(title)
         header.addStretch()
+        header.insertWidget(0, back)
         self.connection_status = QLabel("")
         self.connection_status.hide()
         self.connection_status.setParent(self)
@@ -76,7 +51,7 @@ class SettingsPage(QWidget):
             QLineEdit:focus { border: 2px solid #72e1b1; }
             QSlider::groove:horizontal { height: 8px; background: #354549; border-radius: 4px; }
             QSlider::sub-page:horizontal { background: #72e1b1; border-radius: 4px; }
-            QSlider::handle:horizontal { background: #ecfff0; width: 18px; margin: -5px 0; border-radius: 9px; }
+            QSlider::handle:horizontal { background: #ecfff0; width: 28px; margin: -10px 0; border-radius: 14px; }
             QTabWidget::pane { background: #131d21; border: 1px solid #354549; border-radius: 12px; }
         """)
         tabs = self.tabs
@@ -88,7 +63,7 @@ class SettingsPage(QWidget):
         nav_layout = QVBoxLayout(nav)
         nav_layout.setContentsMargins(10, 12, 10, 12)
         self.nav_buttons = []
-        for index, (label, icon) in enumerate((
+        for index, (label, icon_name) in enumerate((
             ("Keyboard Shortcuts", "keys"),
             ("AI providers", "key"),
             ("Appearance", "appearance"),
@@ -98,7 +73,7 @@ class SettingsPage(QWidget):
             button.setObjectName("settingsNavButton")
             button.setCheckable(True)
             button.setAutoExclusive(True)
-            button.setIcon(glyph(icon))
+            button.setIcon(glyph(icon_name))
             button.clicked.connect(lambda checked=False, i=index: self.tabs.setCurrentIndex(i))
             nav_layout.addWidget(button)
             self.nav_buttons.append(button)
@@ -152,7 +127,7 @@ class SettingsPage(QWidget):
         self.api_heading = api_heading = QLabel("AI providers")
         api_heading.setObjectName("settingsHeading")
         api_form.addRow(api_heading)
-        note = QLabel("Keys stay in the unencrypted local .env file. The selected provider receives questions, transcripts and relevant resume excerpts. Your session history stays visible when you switch providers. Prior messages are not forwarded to the new provider.")
+        note = QLabel("Windows encrypts saved keys for your account. Questions, transcripts and relevant resume excerpts go to the selected provider.")
         note.setWordWrap(True)
         api_form.addRow(note)
         self.provider = InlineChoice()
@@ -160,25 +135,37 @@ class SettingsPage(QWidget):
         for code, (label, model, _) in PROVIDERS.items():
             self.provider.addItem(label, code)
         api_form.addRow("Provider", self.provider)
-        self.model = QLineEdit()
-        api_form.addRow("Model ID", self.model)
-        self.api = QLineEdit(api_key or "")
-        self.api.setEchoMode(QLineEdit.EchoMode.Password)
-        self.api.setPlaceholderText("Enter API key")
-        api_form.addRow("API key", self.api)
-        show = self.show_key = QPushButton("Show key")
-        show.setCheckable(True)
-        show.toggled.connect(lambda checked: (
-            self.api.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password),
-            show.setText("Hide key" if checked else "Show key")
-        ))
-        key_actions = QHBoxLayout()
-        key_actions.setSpacing(8)
-        key_actions.addWidget(show)
-        paste = QPushButton("Paste key")
+        self.catalogs = {}
+        self.api = KeyField()
+        self.show_key = self.api.eye
+        key_row = QHBoxLayout()
+        key_row.setSpacing(8)
+        key_row.addWidget(self.api, 1)
+        paste = QPushButton()
+        paste.setAccessibleName("Paste API key")
+        paste.setIcon(icon("M8 5H5v16h14V5h-3M8 3h8v5H8ZM9 12h6M9 16h6"))
         paste.clicked.connect(lambda: self.api.setText(QApplication.clipboard().text().strip()))
-        key_actions.addWidget(paste)
-        api_form.addRow(key_actions)
+        key_row.addWidget(paste)
+        api_form.addRow("API key", key_row)
+        self.model = InlineChoice()
+        self.model.setAccessibleName("Model")
+        self.model.setEditable(True)
+        self.model.setCompleter(None)
+        self.model.setInsertPolicy(InlineChoice.InsertPolicy.NoInsert)
+        self.model.setSizeAdjustPolicy(InlineChoice.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.model.setMinimumContentsLength(12)
+        self.refresh_button = QPushButton("Refresh")
+        self.refresh_button.setIcon(glyph("refresh"))
+        self.refresh_button.clicked.connect(lambda: self.refresh_models.emit())
+        model_row = QHBoxLayout()
+        model_row.setSpacing(8)
+        model_row.addWidget(self.model, 1)
+        model_row.addWidget(self.refresh_button)
+        api_form.addRow("Model", model_row)
+        self.catalog_status = QLabel()
+        self.catalog_status.setWordWrap(True)
+        self.catalog_status.setStyleSheet("color:#b0c5cc; font-size:12px;")
+        api_form.addRow(self.catalog_status)
         save_api = QPushButton("Save and check connection")
         save_api.setObjectName("primaryButton")
         save_api.clicked.connect(self.save_api)
@@ -191,36 +178,44 @@ class SettingsPage(QWidget):
         self.paste = paste
         self.save_provider = save_api
         self.provider.setCurrentIndex(self.provider.findData(active_provider()))
+        self.load_profile()
         tabs.addTab(api, "API key")
 
         appearance = QWidget()
         appearance_form = QFormLayout(appearance)
         appearance_form.setContentsMargins(24, 24, 24, 24)
         appearance_form.setVerticalSpacing(16)
-        explanation = QLabel("Adjust the black overlay while capture protection is on. Text and controls stay readable. This slider never changes capture protection.")
+        explanation = QLabel("Adjust the background when capture protection is on. Text and controls stay visible.")
         explanation.setWordWrap(True)
         appearance_heading = QLabel("Appearance")
         appearance_heading.setObjectName("settingsHeading")
         appearance_form.addRow(appearance_heading)
         appearance_form.addRow(explanation)
         self.transparency = QSlider(Qt.Orientation.Horizontal)
+        self.transparency.setMinimumHeight(44)
+        self.transparency.setAccessibleName("Overlay transparency")
         self.transparency.setRange(0, 100)
         self.transparency.setValue(50)
         self.transparency_value = QLabel("50%")
+        self.transparency_value.setStyleSheet("color:#87e5ba; font-size:18px; font-weight:600;")
         slider_row = QHBoxLayout()
         slider_row.addWidget(self.transparency, 1)
-        slider_row.addWidget(self.transparency_value)
         slider_card = QFrame()
         slider_card.setObjectName("settingsCard")
         slider_layout = QVBoxLayout(slider_card)
-        slider_layout.addWidget(QLabel("Interface transparency"))
+        title_row = QHBoxLayout()
+        title_row.addWidget(QLabel("Overlay transparency"), 1)
+        title_row.addWidget(self.transparency_value)
+        slider_layout.addLayout(title_row)
         slider_layout.addLayout(slider_row)
         appearance_form.addRow(slider_card)
-        minimum = QLabel("0% = solid · 100% = nearly clear background.")
-        minimum.setWordWrap(True)
-        appearance_form.addRow(minimum)
+        ends = QHBoxLayout()
+        ends.addWidget(QLabel("Solid"))
+        ends.addStretch()
+        ends.addWidget(QLabel("Clear"))
+        slider_layout.addLayout(ends)
         self.restore_hover = QCheckBox("Darken the background while hovering")
-        self.restore_hover.setChecked(True)
+        self.restore_hover.setChecked(DEFAULT_APPEARANCE["restore_on_hover"])
         hover_card = QFrame()
         hover_card.setObjectName("settingsCard")
         QVBoxLayout(hover_card).addWidget(self.restore_hover)
@@ -228,7 +223,7 @@ class SettingsPage(QWidget):
         preview_card = QFrame()
         preview_card.setObjectName("settingsCard")
         preview_layout = QVBoxLayout(preview_card)
-        preview_layout.addWidget(QLabel("Live Preview · overlay background"))
+        preview_layout.addWidget(QLabel("Live preview"))
         self.preview = AppearancePreview()
         preview_layout.addWidget(self.preview)
         appearance_form.addRow(preview_card)
@@ -251,7 +246,7 @@ class SettingsPage(QWidget):
         self.resume_heading = QLabel("Resume")
         self.resume_heading.setObjectName("settingsHeading")
         details.addWidget(self.resume_heading)
-        info = QLabel("Attach a PDF, DOCX, TXT or MD file up to 12 MB. Your resume helps tailor answers to your experience. You can continue without one.")
+        info = QLabel("Use your experience to personalize answers. This step is optional.")
         info.setWordWrap(True)
         details.addWidget(info)
         self.resume_name = QLabel()
@@ -261,7 +256,8 @@ class SettingsPage(QWidget):
         self.attach = QPushButton("Attach resume")
         self.attach.setIcon(glyph("resume"))
         self.attach.setObjectName("primaryButton")
-        details.addWidget(self.attach)
+        self.drop_zone = ResumeDrop(self.attach)
+        details.addWidget(self.drop_zone)
         self.resume_feedback = QLabel()
         self.resume_feedback.setTextFormat(Qt.TextFormat.PlainText)
         self.resume_feedback.setWordWrap(True)
@@ -277,6 +273,8 @@ class SettingsPage(QWidget):
 
     def setup_step(self, step=None):
         self.nav.setVisible(step is None)
+        self.header.removeWidget(self.back)
+        self.header.insertWidget(0 if step is None else self.header.count(), self.back)
         self.heading.setText("Settings" if step is None else f"Welcome   /   {step} of 2")
         self.back.setText("Back" if step is None else "Set up later")
         self.back.setIcon(glyph("back") if step is None else QIcon())
@@ -346,10 +344,9 @@ class SettingsPage(QWidget):
         self.record.setText(shortcuts["record"])
         self.visibility.setText(shortcuts["visibility"])
         self.show_key.setChecked(False)
-        self.api.setEchoMode(QLineEdit.EchoMode.Password)
         self.provider.setCurrentIndex(self.provider.findData(active_provider()))
         self.load_profile()
-        self.api.setText(api_key or "")
+        self.api.set_saved(api_key)
         self.key_status.clear()
         self.api_status.clear()
         self.connection_status.setText(status)
@@ -357,7 +354,7 @@ class SettingsPage(QWidget):
 
     def clear_sensitive_fields(self):
         self.show_key.setChecked(False)
-        self.api.clear()
+        self.api.set_saved(None)
 
     def reset_shortcuts(self):
         self.record.cancel_capture()
@@ -384,9 +381,21 @@ class SettingsPage(QWidget):
         code = self.provider.currentData()
         key, model = profile(code)
         self.show_key.setChecked(False)
-        self.api.setText(key or "")
-        self.model.setText(model)
+        self.api.set_saved(key)
+        self.update_models(code, model)
         self.api_status.clear()
+
+    def update_models(self, code, selected=None):
+        if self.provider.currentData() != code:
+            return
+        current = selected or self.model.currentText().strip() or PROVIDERS[code][1]
+        names = self.catalogs.get(code, [])
+        self.model.hidePopup()
+        self.model.clear()
+        self.model.addItems(list(dict.fromkeys([current, *names])))
+        self.model.setCurrentIndex(0)
+        self.catalog_status.setText(f"{len(names)} models found. You can also enter a model ID."
+                                    if names else "Refresh with your key or type a model ID.")
 
     def feedback(self, text, error=False):
         self.api_status.setStyleSheet("color:#ff949e;" if error else "color:#87e5ba;")
