@@ -13,7 +13,7 @@ The Windows repository is maintained separately from the [macOS application](htt
 - Record microphone and Windows speaker output using WASAPI loopback.
 - Transcribe both tracks locally with faster-whisper.
 - Stream generated answers into the UI and revisit previous questions during the current session.
-- Global shortcuts: `Ctrl + Alt + R` to record/stop and `Ctrl + Alt + H` to hide/restore the window.
+- Global shortcuts: `Ctrl + Alt + R` to record/stop and `Alt + Q` to hide/restore the window.
 - Best-effort Windows capture exclusion using `SetWindowDisplayAffinity`.
 
 ## Audio workflow and limitations
@@ -153,8 +153,8 @@ The database contains extracted text chunks and their embeddings, not a copy of 
 
 ### Hide and restore the window
 
-- Press `Ctrl + Alt + H` or click **Hide window**.
-- Press `Ctrl + Alt + H` again to restore it.
+- Press `Alt + Q` or click **Hide window**.
+- Press `Alt + Q` again to restore it.
 
 Hiding the window does not stop an active recording.
 
@@ -224,7 +224,7 @@ Ensure the first model download can reach Hugging Face. The model cache normally
 
 **Global shortcuts do not work**
 
-Use the on-screen controls and check whether another application or security tool is intercepting `Ctrl + Alt + R` or `Ctrl + Alt + H`.
+Use the on-screen controls and check whether another application or security tool is intercepting `Ctrl + Alt + R` or `Alt + Q`.
 
 ## Development checks
 
@@ -235,7 +235,7 @@ python -m pytest
 python -m compileall -q .
 ```
 
-A Windows GitHub Actions workflow runs these checks on pushes and pull requests.
+Windows CI and Windows packaging are manual workflows.
 
 ## Privacy notes
 
@@ -256,18 +256,41 @@ A Windows GitHub Actions workflow runs these checks on pushes and pull requests.
 
 ## Portable Windows application
 
-The Dev-Setup branch builds a portable x64 ZIP through GitHub Actions on relevant pushes. Download the artifact from a successful Build Windows Portable run, extract all files to a writable folder and launch AI-Meeting-Assistant.exe. No Python or installation is required. The first launch prompts for your own Gemini API key; the first transcription downloads Whisper. The data, models and logs directories travel with the app. The key is stored unencrypted in data/.env; never share a used folder containing personal data. Gemini requires internet. Obtain participant consent before recording. The unsigned executable may trigger SmartScreen. The manual workflow trigger requires the workflow on the default branch; pushes on Dev-Setup are supported without changing it.
+Extract the entire portable ZIP into a writable directory and launch AI-Meeting-Assistant.exe.
+See packaging/PORTABLE-NOTES.txt for the overlay, shortcuts, privacy and troubleshooting.
+The default branch exposes the Build Windows Portable button in GitHub Actions.
+It checks out Dev-Setup. Neither packaging nor CI starts on a push.
 
-## Security checks
+### Local portable build
 
-Portable builds run high-severity Bandit checks, a dependency vulnerability audit, redacted Gitleaks history scanning, packaged import tests and a Microsoft Defender scan. A failed or unavailable required check blocks the portable artifact. Security reports are separate from the portable bundle. SHA256SUMS.txt records hashes of the packaged files before the manifest itself is added. These checks are not a guarantee of safety, nor a replacement for Windows hardware/runtime testing. API keys and resume data in the portable data directory remain unencrypted; do not share configured copies.
+The cross-compiled preview uses the CPython 3.12 Windows x64 embeddable distribution
+with a GUI launcher built with Zig 0.13.0. Keep the interpreter DLL, standard library,
+python.exe and license in the portable root. The launcher loads python312.dll by absolute path.
 
-## Settings
+```sh
+zig cc -target x86_64-windows-gnu -Os -s -Wl,--subsystem,windows packaging/launcher.c -luser32 -o AI-Meeting-Assistant.exe
+```
 
-Use the Settings button to open an embedded page in the main window (no separate dialog). Edit global shortcuts or replace the Gemini API key without restarting. Back to workspace preserves the current session; shortcuts activate on return. First launch without a key opens the embedded API key section. API key changes are saved to the local unencrypted .env file and checked asynchronously; the main status displays the connection result. Portable shortcuts are stored in data/shortcuts.json. Do not share configured copies.
+Install Windows x64 wheels from both requirements files into packages with uv pip install
+using --python-platform windows --python-version 3.12 --target packages --only-binary :all:
+and substitute PySide6-Essentials for PySide6. Include packages and import site in python312._pth.
+Copy main.py, assets, core, ui and audio. Never include credentials, user data, logs or caches.
+This preview is unsigned and has not undergone the manual workflow’s Windows Defender checks.
 
-Appearance settings: adjust 0–100% visual dimming when Windows capture protection is confirmed on. Interactive controls retain at least 12% opacity and reveal on keyboard focus; optional hover reveal. Questions, answers, protection control and settings remain visible. Visual settings never call or change the Windows capture API. Preferences persist in appearance.json. If protection is off or unavailable the workspace is fully opaque.
+### Settings and shortcuts
 
-Settings uses three sidebar sections: Keyboard Shortcuts, Gemini API Key and Appearance. Click a shortcut field and press a chord (hold modifiers while pressing the final key); plus separators appear automatically, Escape cancels. Appearance includes a live visual preview. The preview does not change capture protection.
+Use the gear for Keyboard Shortcuts, AI providers and Appearance. The menu opens
+history, microphone selection, typed questions and resume import in the same window.
+The black background starts at 50% transparency when protection is active. Protection off
+uses a solid background. The slider does not change Windows display affinity.
+The Windows register-hotkey check probes Alt plus 26 letters and 10 digits. Results are
+specific to this PC at that time. Application menu shortcuts can still conflict.
+Alt+Q is the new hide/restore default. Existing saved choices are retained.
 
-Workspace appearance now uses per-pixel desktop transparency on Windows; Settings and question/answer surfaces remain opaque. The custom title bar supports dragging, maximizing/restoring and closing; all four edges and four corners resize the window. Tooltips are disabled. Capture protection remains best effort; verify compatibility with Windows compositing and your capture software.
+### Provider access
+
+Claude, OpenAI, Gemini, Groq, OpenRouter, Mistral, Cerebras and DeepSeek use separate keys.
+Model IDs are editable. Generation may require credits even when a connection check succeeds.
+Gemini supports streaming and semantic indexing. Other providers return a complete answer
+and use local keyword retrieval. Relevant resume excerpts are shared with the active provider.
+API keys and the resume database are unencrypted. Do not redistribute a configured directory.

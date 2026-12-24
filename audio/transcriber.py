@@ -21,7 +21,7 @@ def _get_model():
         # CPU int8 is the baseline for broad compatibility with Windows PCs.
         logger.info("Loading local faster-whisper base model (first run may download it)")
         options = {}
-        if getattr(sys, "frozen", False):
+        if (getattr(sys, "frozen", False) or getattr(sys, "assistant_portable", False)):
             cache = Path(sys.executable).resolve().parent / "models"
             cache.mkdir(parents=True, exist_ok=True)
             options["download_root"] = str(cache)

@@ -11,7 +11,7 @@ class AnswerGenerator:
             on_stage("Searching your resume…")
         chunks = self.rag.retrieve(question)
         if on_stage:
-            on_stage("Generating answer with Gemini…")
+            on_stage("Generating answer…")
         return self.llm_client.chat(
             build_messages(question, chunks, history),
             on_chunk=on_chunk,
@@ -34,7 +34,7 @@ class AnswerGenerator:
             on_stage("Searching your resume…")
         chunks = self.rag.retrieve(transcript)
         if on_stage:
-            on_stage("Generating answer with Gemini…")
+            on_stage("Generating answer…")
         answer = self.llm_client.chat(
             build_messages(instruction, chunks, history),
             temperature=0.25,

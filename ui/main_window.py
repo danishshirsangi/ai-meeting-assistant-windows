@@ -4,22 +4,24 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThreadPool, QTimer
-from PySide6.QtGui import QColor, QIcon, QPalette
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPushButton, QSplitter, QStackedWidget, QTextBrowser,
+    QMainWindow, QPushButton, QScrollArea, QApplication, QSizePolicy, QStackedWidget, QTextBrowser,
     QListWidget, QListWidgetItem, QVBoxLayout, QWidget,
 )
 
 from core.answer_generator import AnswerGenerator
-from core.gemini_client import GeminiClient
+from core.providers import active_provider, profile, make_client, PROVIDERS
+from core.user_settings import clean_key, config_dir
+from ui.hotkeys import Hotkeys
+from ui.shortcut_capture import ShortcutCapture
 from core.resume_rag import ResumeRAG
 from ui.windows_window_privacy import set_window_capture_exclusion
 from ui.rich_text import format_response_html
 from ui.worker import FunctionWorker
 from ui.settings_dialog import SettingsPage
 from core.user_settings import load_shortcuts, save_shortcuts, save_api_key, load_appearance, save_appearance
-from ui.focus_appearance import FocusAppearance
 from ui.window_chrome import TitleBar, ResizableFrame, background_alpha
 
 
@@ -30,167 +32,44 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(
             QIcon(str(Path(__file__).resolve().parents[1] / "assets" / "interview-copilot.svg"))
         )
-        # Treat this as a utility/overlay window on Windows: Qt.Tool removes
-        # it from the taskbar and Alt+Tab switcher while keeping it usable.
-        # Ctrl+Alt+H remains the global shortcut to hide/restore the window.
-        self.setWindowFlag(Qt.WindowType.Tool, True)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
-        self.resize(1180, 850)
-        self.setMinimumSize(900, 650)
-
-        # Enable per-pixel desktop compositing before the native window is created.
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAutoFillBackground(False)
-        window_palette = self.palette()
-        window_palette.setColor(QPalette.ColorRole.Window, QColor("#050806"))
-        window_palette.setColor(QPalette.ColorRole.WindowText, QColor("#ecf7ef"))
-        self.setPalette(window_palette)
+        self.setMinimumSize(360, 140)
+        screen = self.screen().availableGeometry()
+        self.setGeometry(screen.x() + round(screen.width() * .2), screen.top(),
+                         round(screen.width() * .6), round(screen.height() * .3))
         self.setStyleSheet("""
-            QMainWindow {
-                background-color: transparent;
-                color: #ecf7ef;
-                font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+            QMainWindow, QStackedWidget { background:transparent; }
+            QWidget { color:#f2f6fa; font: 14px "Segoe UI"; }
+            QLabel { background:transparent; }
+            QPushButton, QLineEdit, QListWidget, QComboBox {
+                background:#1d282c; border:1px solid #354549; border-radius:8px; padding:7px;
             }
-            QWidget {
-                color: #ecf7ef;
-                font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+            QPushButton:hover, QPushButton:focus, QLineEdit:focus { border-color:#69dcac; }
+            QPushButton:disabled { color:#89949a; }
+            QPushButton#primaryButton { background:#72e1b1; color:#08261d; font-weight:700; }
+            QPushButton#tool, QPushButton#record, QPushButton#exit {
+                font: 18px "Segoe UI Symbol"; padding:0; border:none; background:rgba(255,255,255,22);
             }
-            QWidget#appRoot {
-                background-color: #080d09;
-                border: 1px solid #1e3b26;
-                border-radius: 18px;
-            }
-            QLabel { color: #ecf7ef; background: transparent; }
-            QFrame#surfacePanel {
-                background-color: #101a13;
-                border: 1px solid #25432d;
-                border-top: 1px solid #355d3e;
-                border-radius: 15px;
-            }
-            QLabel#appTitle { font-size: 25px; font-weight: 800; color: #f4fff6; }
-            QLabel#appSubtitle { font-size: 11px; color: #8aa993; }
-            QLabel#sectionTitle {
-                font-size: 11px; font-weight: 800; letter-spacing: 1.1px;
-                color: #b9eac4;
-            }
-            QLabel#sectionHint { font-size: 10px; color: #789181; }
-            QLabel#status {
-                color: #a9f5b8; background-color: #102a18;
-                border: 1px solid rgba(101, 239, 132, 90);
-                border-radius: 12px; padding: 7px 12px;
-                font-size: 11px; font-weight: 700;
-            }
-            QLineEdit, QComboBox {
-                background-color: #0c160f; color: #effff2;
-                border: 1px solid rgba(119, 216, 140, 76);
-                border-radius: 11px; padding: 9px 12px;
-                selection-background-color: #267b3f; min-height: 19px;
-            }
-            QLineEdit:focus, QComboBox:focus {
-                border: 1px solid #69e985; background-color: #122319;
-            }
-            QComboBox::drop-down { border: none; width: 25px; }
-            QComboBox QAbstractItemView {
-                background: #0c1710; color: #eaffee;
-                selection-background-color: #225e34;
-                border: 1px solid #326d41; outline: none;
-            }
-            QListWidget {
-                background-color: #090f0b; color: #cfe9d4;
-                border: 1px solid rgba(112, 200, 132, 50);
-                border-radius: 12px; padding: 7px; outline: none; font-size: 12px;
-            }
-            QListWidget::item {
-                padding: 12px 10px; margin: 3px 1px;
-                border-radius: 9px; border: 1px solid transparent;
-            }
-            QListWidget::item:hover {
-                background-color: #15291a;
-                border: 1px solid rgba(115, 222, 139, 45);
-            }
-            QListWidget::item:selected {
-                background-color: #1a3822; color: #f4fff6;
-                border: 1px solid rgba(126, 244, 150, 135);
-            }
-            QTextBrowser {
-                background-color: #090f0b; color: #e9f5eb;
-                border: 1px solid rgba(112, 200, 132, 56);
-                border-radius: 12px; padding: 14px;
-                selection-background-color: #267b3f; font-size: 13px;
-            }
-            QPushButton {
-                background-color: #17271b; color: #dff5e3;
-                border: 1px solid rgba(123, 214, 143, 72);
-                border-radius: 11px; padding: 9px 14px;
-                font-size: 11px; font-weight: 700;
-            }
-            QPushButton:hover {
-                background-color: #24452c;
-                border-color: rgba(137, 245, 158, 145);
-            }
-            QPushButton:pressed { background-color: #1a3822; }
-            QPushButton:disabled {
-                color: #617568; background-color: #121a14;
-                border-color: rgba(95, 126, 101, 40);
-            }
-            QPushButton#primaryButton {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                    stop:0 #8af59c, stop:1 #39c65f);
-                border: 1px solid #a6ffb3; color: #06110a;
-                font-weight: 800; padding-left: 18px; padding-right: 18px;
-            }
-            QPushButton#primaryButton:hover {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                    stop:0 #a1ffae, stop:1 #58dc78);
-            }
-            QPushButton#recordButton {
-                background-color: #15321d;
-                border-color: rgba(111, 236, 137, 145);
-                color: #c8ffd2; min-width: 112px;
-            }
-            QPushButton#recordButton[recording="true"] {
-                background-color: #682323;
-                border-color: #ff7979; color: #fff2f2;
-            }
-            QPushButton#privacyButton[privacyState="on"] {
-                background-color: #174d2a;
-                border: 2px solid #65e889;
-                color: #d9ffe2;
-                font-weight: 900;
-            }
-            QPushButton#privacyButton[privacyState="off"] {
-                background-color: #542020;
-                border: 2px solid #ff7777;
-                color: #ffe1e1;
-                font-weight: 900;
-            }
-            QPushButton#privacyButton[privacyState="unavailable"] {
-                background-color: #594117;
-                border: 2px solid #f2c45f;
-                color: #fff1c9;
-                font-weight: 900;
-            }
-            QPushButton#hideButton {
-                background-color: #101912;
-                border-color: rgba(118, 198, 134, 60); color: #a9c9b0;
-            }
-            QSplitter::handle {
-                background: rgba(108, 213, 131, 72);
-                width: 5px; margin: 5px 0; border-radius: 2px;
-            }
+            QPushButton#tool:hover, QPushButton#record:hover { background:#475356; }
+            QPushButton#exit:hover, QPushButton#record[recording="true"] { background:#b42644; }
+            QPushButton#record { color:#ff8592; }
+            QPushButton#tool[privacyState="on"] { color:#76f5ba; }
+            QPushButton#tool[privacyState="unavailable"] { color:#ff949e; }
+            QScrollArea { border:none; background:#101619; }
+            QScrollBar:vertical { background:transparent; width:8px; }
+            QScrollBar::handle:vertical { background:#738486; border-radius:4px; min-height:20px; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
         """)
-
         self.pool = QThreadPool.globalInstance()
         self._active_workers = set()
         self.shortcuts = load_shortcuts()
         self.appearance = load_appearance()
-        self.focus_appearance = FocusAppearance(self)
         self._capture_privacy_state = 'off'
-        self._status_warning = False
-        self.gemini = GeminiClient()
-        data_dir = Path(sys.executable).resolve().parent / "data"
-        self.rag = ResumeRAG(self.gemini, persist_dir=data_dir / "vector_db_gemini" if getattr(sys, "frozen", False) else "vector_db_gemini")
+        self.provider = active_provider()
+        self.gemini = make_client(self.provider, *profile(self.provider))
+        self.rag = ResumeRAG(self.gemini, persist_dir=config_dir() / "vector_db_gemini")
         self.generator = AnswerGenerator(self.gemini, self.rag)
         self.history = []
         self.question_items = {}
@@ -208,294 +87,262 @@ class MainWindow(QMainWindow):
         self._stream_render_timer.setInterval(120)
         self._stream_render_timer.timeout.connect(self._render_streamed_answer)
 
+        self._transcribing = False
+        self._uploading = False
+        self._checking = None
+        self._tools_open = False
+        self._collapsed = None
         self._build_ui()
-        self._update_shortcut_labels()
+        self.hotkeys = Hotkeys(self)
         self._setup_audio()
-        if getattr(sys, "frozen", False) and not self.gemini.api_key:
-            self._set_status("Gemini API key missing — configure in Settings", warning=True)
-            self._open_settings(api_tab=True)
+        if not self.gemini.api_key:
+            self._set_status("Add an API key in Settings", True)
         else:
-            self._check_server()
+            self._set_status("Ready")
+        self._bind_keys()
 
-    def _update_shortcut_labels(self):
-        record = self.shortcuts["record"]
-        visibility = self.shortcuts["visibility"]
-        self.hide_button.setText(f"Hide window  {visibility}")
-        self.footer.setText(f"{record} Record / stop · {visibility} Hide / restore · Local transcription · Gemini responses online")
+    def _bind_keys(self):
+        failed = self.hotkeys.bind(self.shortcuts)
+        self.hide_button.setEnabled("visibility" in self.hotkeys.registered.values())
+        self.hide_button.setAccessibleName("Hide or restore " + self.shortcuts["visibility"])
+        if failed:
+            self._set_status("Shortcut unavailable · " + ", ".join(failed), True)
+        return failed
+
+    def nativeEvent(self, kind, message):
+        if hasattr(self, "hotkeys") and bytes(kind).startswith(b"windows"):
+            action = self.hotkeys.action(message)
+            if action:
+                if action == "visibility":
+                    self._toggle_window_visibility()
+                elif self.pages.currentWidget() is self.workspace_page:
+                    self._toggle_recording()
+                return True, 0
+        return super().nativeEvent(kind, message)
+
+    def _editing_keys(self, old, new):
+        if self.hotkeys.api and isinstance(new, ShortcutCapture):
+            self.hotkeys.clear()
+        elif isinstance(old, ShortcutCapture) and self.isVisible():
+            self._bind_keys()
 
     def _save_shortcuts(self, values):
-        save_shortcuts(values)
-        self.shortcuts = values
-        self._update_shortcut_labels()
+        try:
+            failed = self.hotkeys.bind(values)
+            if failed:
+                raise ValueError("Already in use or reserved · " + ", ".join(failed))
+            save_shortcuts(values)
+            self.shortcuts = values
+        finally:
+            self._bind_keys()
 
     def _replace_api_key(self, key, check=True):
-        if check and (self._active_workers or (self.audio and self.audio.is_recording)):
-            raise ValueError("Finish the current operation before replacing the API key.")
-        new_client = GeminiClient(api_key=key.strip(), chat_model=self.gemini.chat_model,
-                                  embedding_model=self.gemini.embedding_model)
-        save_api_key(key)
-        self.gemini = new_client
-        self.rag.embedding_client = new_client
-        self.generator = AnswerGenerator(new_client, self.rag)
-        if check:
-            self._set_status("Checking Gemini connection…")
-            self._check_server()
+        if self._transcribing or self._active_workers or (self.audio and self.audio.is_recording):
+            raise ValueError("Finish the current operation first.")
+        page = self.settings_page
+        code = page.provider.currentData()
+        key = clean_key(key, code + "_API_KEY")
+        candidate = make_client(code, key, page.model.text().strip())
+        self._checking = (code, candidate)
+        page.show_key.setChecked(False)
+        for field in (page.provider, page.api, page.model, page.paste, page.save_provider):
+            field.setEnabled(False)
+        self._set_status("Checking connection…")
+        worker = FunctionWorker(candidate.health)
+        worker.signals.result.connect(self._provider_ready)
+        worker.signals.error.connect(self._provider_error)
+        self._start_worker(worker)
+
+    def _finish_check(self, message, error=False):
+        self._checking = None
+        page = self.settings_page
+        for field in (page.provider, page.api, page.model, page.paste, page.save_provider):
+            field.setEnabled(True)
+        self._set_status(message, error)
+        page.feedback(message, error)
+
+    def _provider_ready(self, _data):
+        code, candidate = self._checking
+        try:
+            save_api_key(candidate.api_key, code + "_API_KEY", candidate.chat_model)
+        except (ValueError, OSError):
+            self._finish_check("Could not save. Check folder permissions.", True)
+            return
+        if self.provider != code:
+            self.clear_chat()
+        self.provider, self.gemini = code, candidate
+        self.rag.embedding_client = candidate
+        self.generator = AnswerGenerator(candidate, self.rag)
+        self._finish_check(PROVIDERS[code][0] + " · Key saved")
+
+    def _provider_error(self, error):
+        message = "Connection failed. Check internet and model access."
+        if any(word in error.lower() for word in ("401", "403", "api_key_invalid", "access denied")):
+            message = "Access denied. Check the API key and permissions."
+        elif "429" in error or "limit reached" in error:
+            message = "Usage limit reached. Check credits or retry later."
+        elif "404" in error:
+            message = "Model unavailable. Check the model ID."
+        self._finish_check(message, True)
+
+    def _expand(self):
+        if self.isMaximized() or self._collapsed is not None:
+            return
+        self._collapsed = self.geometry()
+        area = self.screen().availableGeometry()
+        self.resize(min(area.width(), max(800, self.width())),
+                    min(area.height(), max(630, self.height())))
+        self.move(max(area.left(), min(self.x(), area.right() - self.width() + 1)),
+                  max(area.top(), min(self.y(), area.bottom() - self.height() + 1)))
+
+    def _compact(self):
+        if self._collapsed is not None and not self._tools_open:
+            if not self.isMaximized():
+                self.setGeometry(self._collapsed)
+            self._collapsed = None
+
+    def _toggle_tools(self):
+        if isinstance(self.pages.currentWidget(), QFileDialog):
+            self.pages.currentWidget().reject()
+            return
+        if self.pages.currentWidget() is not self.workspace_page:
+            self._close_settings()
+            return
+        self._tools_open = not self._tools_open
+        if self._tools_open:
+            self._expand()
+        self.tools.setVisible(self._tools_open)
+        self._compact()
 
     def _open_settings(self, checked=False, *, api_tab=False):
-        if self.pages.currentWidget() is self.settings_page:
+        if isinstance(self.pages.currentWidget(), QFileDialog):
+            self.pages.currentWidget().reject()
+        if self.pages.currentWidget() is self.settings_scroll:
+            self._close_settings()
             return
-        if self.audio and self.audio.is_recording:
-            self._set_status("Stop recording before opening Settings", warning=True)
-            return
-        if self.audio:
-            self.audio.stop_hotkey_listener()
+        self._expand()
         self.settings_page.set_appearance(self.appearance)
         self.settings_page.refresh(self.shortcuts, self.gemini.api_key,
-                                   self.status.text(), api_tab=api_tab)
-        self.pages.setCurrentWidget(self.settings_page)
+                                   self.status.text(), api_tab=api_tab or not self.gemini.api_key)
+        if self.hotkeys.api:
+            self.hotkeys.clear()
+            free = self.hotkeys.available_alt()
+            self._bind_keys()
+            self.settings_page.alt_hint.setText(
+                f"Alt + letter or digit · {len(free)} of 36 available here · " + " ".join(free))
+        self.pages.setCurrentWidget(self.settings_scroll)
+        self.bar.settings.setFocus()
 
     def _close_settings(self):
-        if self.pages.currentWidget() is not self.settings_page:
+        if self._checking:
+            self._set_status("Wait for connection check…")
             return
         if not self.settings_page.flush_appearance():
             return
         self.settings_page.clear_sensitive_fields()
         self.pages.setCurrentWidget(self.workspace_page)
-        if self.audio:
-            self.audio.start_hotkey_listener(self.shortcuts)
+        self._compact()
 
     def _save_appearance(self, values):
         save_appearance(values)
         self.appearance = values
         self._refresh_focus_appearance()
 
-    def _refresh_focus_appearance(self):
-        active = self._capture_privacy_state == 'on'
-        self.focus_appearance.configure(active, self.appearance)
-        if hasattr(self, 'workspace_page'):
-            alpha = background_alpha(active, self.appearance['transparency'])
-            self.workspace_page.setStyleSheet(f'QWidget#appRoot {{ background-color: rgba(8, 13, 9, {alpha}); border: 1px solid #1e3b26; border-radius: 18px; }}')
-        if hasattr(self, '_audio_panel'):
-            active = self._capture_privacy_state == 'on' and self.appearance['transparency'] > 0
-            self._audio_panel.setStyleSheet(f'QFrame#surfacePanel {{ background: rgba(12, 21, 16, {alpha}); border-color: #182a20; }}' if active else '')
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        if hasattr(self, "shell"):
+            self._refresh_focus_appearance(True)
 
-    def _make_panel(self, title, hint=None):
-        panel = QFrame()
-        panel.setObjectName("surfacePanel")
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(12, 10, 12, 12)
-        layout.setSpacing(7)
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._refresh_focus_appearance(False)
 
-        header = QHBoxLayout()
-        heading = QLabel(title)
-        heading.setObjectName("sectionTitle")
-        header.addWidget(heading)
-        header.addStretch()
-        if hint:
-            hint_label = QLabel(hint)
-            hint_label.setObjectName("sectionHint")
-            header.addWidget(hint_label)
-        layout.addLayout(header)
-        return panel, layout
+    def _refresh_focus_appearance(self, hover=None):
+        active = self._capture_privacy_state == "on"
+        amount = self.appearance["transparency"]
+        if self.appearance["restore_on_hover"] and (self.underMouse() if hover is None else hover):
+            amount = min(amount, 20)
+        alpha = background_alpha(active, amount)
+        self.shell.setStyleSheet(f"QWidget#shell {{background:#{alpha:02x}000000; border-radius:12px;}}")
 
     def _build_ui(self):
-        central = QWidget()
-        central.setObjectName("appRoot")
-        central.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        central.setAutoFillBackground(False)
-        central_palette = central.palette()
-        central_palette.setColor(QPalette.ColorRole.Window, QColor("#080d09"))
-        central.setPalette(central_palette)
+        self.shell = QWidget()
+        self.shell.setObjectName("shell")
+        self.shell.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        layout = QVBoxLayout(self.shell)
+        layout.setContentsMargins(5, 3, 5, 4)
+        layout.setSpacing(1)
+        self.bar = TitleBar(self)
+        layout.addWidget(self.bar)
+        self.status = self.bar.status
+        self.record_button = self.bar.record
+        self.hide_button = self.bar.hide_control
+        self.privacy_button = self.bar.privacy
         self.pages = QStackedWidget()
-        self.pages.setObjectName("workspaceStack")
-        self.pages.setAutoFillBackground(False)
-        self.pages.setStyleSheet('QStackedWidget#workspaceStack { background: transparent; }')
-        shell = QWidget()
-        shell.setAutoFillBackground(False)
-        shell_layout = QVBoxLayout(shell)
-        shell_layout.setContentsMargins(0, 0, 0, 0)
-        shell_layout.setSpacing(0)
-        shell_layout.addWidget(TitleBar(self))
-        shell_layout.addWidget(self.pages, 1)
-        self.setCentralWidget(ResizableFrame(self, shell))
-        self.workspace_page = central
-        self.pages.addWidget(central)
-        root = QVBoxLayout(central)
-        root.setContentsMargins(22, 18, 22, 18)
-        root.setSpacing(14)
-
-        # Header
-        header = QHBoxLayout()
-        title_group = QVBoxLayout()
-        title_group.setSpacing(2)
-        subtitle = QLabel("Your live meeting and interview copilot")
-        subtitle.setObjectName("appSubtitle")
-        title_group.addWidget(subtitle)
-        header.addLayout(title_group)
-        header.addStretch()
-        self.status = QLabel("Connecting to Gemini…")
-        self.status.setObjectName("status")
-        header.addWidget(self.status)
-        root.addLayout(header)
-
-        # Compact toolbar
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
-        model_label = QLabel("MODEL")
-        model_label.setObjectName("sectionHint")
-        self.model = QComboBox()
-        self.model.addItems([GeminiClient.DEFAULT_CHAT_MODEL])
-        self.model.setMinimumWidth(150)
-
-        upload = QPushButton("Upload resume")
-        upload.clicked.connect(self.upload_resume)
-        clear = QPushButton("Clear")
-        clear.setText("Clear session")
-        clear.clicked.connect(self.clear_chat)
-
-        self.privacy_button = QPushButton("SCREEN CAPTURE PROTECTION: ON")
-        self.privacy_button.setObjectName("privacyButton")
-        self.privacy_button.clicked.connect(self._toggle_capture_privacy)
-
-        self.hide_button = QPushButton("Hide window  Ctrl+Alt+H")
-        self.hide_button.setObjectName("hideButton")
-        self.hide_button.clicked.connect(self._toggle_window_visibility)
-
-        toolbar.addWidget(model_label)
-        toolbar.addWidget(self.model)
-        toolbar.addWidget(upload)
-        toolbar.addWidget(clear)
-        toolbar.addWidget(self.privacy_button)
-        toolbar.addStretch()
-        settings = QPushButton("Settings")
-        settings.setObjectName("settingsButton")
-        settings.clicked.connect(self._open_settings)
-        toolbar.addWidget(settings)
-        toolbar.addWidget(self.hide_button)
-        root.addLayout(toolbar)
-
-        # Main workspace: source panels on the left, readable live answer on the right.
-        workspace = QSplitter(Qt.Orientation.Horizontal)
-        workspace.setChildrenCollapsible(False)
-
-        left_column = QWidget()
-        left_layout = QVBoxLayout(left_column)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(12)
-
-        questions_panel, questions_layout = self._make_panel(
-            "QUESTIONS", "select one to revisit its answer"
-        )
-        self.questions_empty = QLabel("Questions will appear here as you ask them.")
-        self.questions_empty.setObjectName("sectionHint")
-        self.questions_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.question_list = QListWidget()
-        self.question_list.setSpacing(2)
-        self.question_list.currentItemChanged.connect(self._show_selected_question)
-        questions_layout.addWidget(self.questions_empty)
-        questions_layout.addWidget(self.question_list, 1)
-        left_layout.addWidget(questions_panel, 1)
-
-        answer_panel, answer_layout = self._make_panel(
-            "ANSWER", "latest response"
-        )
-        self.answer_header_hint = QLabel(
-            "Your latest answer will appear here. Select a question to revisit its answer."
-        )
-        self.answer_header_hint.setObjectName("sectionHint")
-        self.answer_header_hint.setWordWrap(True)
-        answer_layout.addWidget(self.answer_header_hint)
+        self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        layout.addWidget(self.pages, 1)
+        self.setCentralWidget(ResizableFrame(self, self.shell))
+        self.workspace_page = QWidget()
+        self.pages.addWidget(self.workspace_page)
+        root = QVBoxLayout(self.workspace_page)
+        root.setContentsMargins(5, 0, 5, 2)
         self.answer_view = QTextBrowser()
-        self.answer_view.setObjectName("answerView")
-        self.answer_view.setOpenExternalLinks(False)
-        self.answer_view.setPlaceholderText(
-            "Your latest answer will appear here with headings, code and formatted content."
-        )
-        self.answer_view.setStyleSheet(
-            "QTextBrowser { font-size: 14px; padding: 18px; line-height: 1.55; border-radius: 14px; }"
-        )
-        answer_layout.addWidget(self.answer_view, 1)
-
-        workspace.addWidget(left_column)
-        workspace.addWidget(answer_panel)
-        workspace.setSizes([320, 830])
-        root.addWidget(workspace, 1)
-
-        # Recording controls
-        recording_panel, recording_layout = self._make_panel(
-            "AUDIO INPUT", "Use the record button or shortcut"
-        )
-        recording_row = QHBoxLayout()
-        self.record_button = QPushButton("Start recording")
-        self.record_button.setObjectName("recordButton")
-        self.record_button.clicked.connect(self._toggle_recording)
-
-        microphone_label = QLabel("Microphone")
-        microphone_label.setObjectName("sectionHint")
+        self.answer_view.setOpenLinks(False)
+        self.answer_view.setPlaceholderText("Your answer will appear here.")
+        self.answer_view.setStyleSheet("background:transparent; border:none; padding:5px; font-size:16px;")
+        self.answer_view.viewport().setAutoFillBackground(False)
+        root.addWidget(self.answer_view, 1)
+        self.tools = QScrollArea()
+        self.tools.setWidgetResizable(True)
+        tools = QWidget()
+        controls = QVBoxLayout(tools)
+        self.tools.setWidget(tools)
+        root.addWidget(self.tools, 1)
+        self.tools.hide()
+        row = QHBoxLayout()
+        self.upload = QPushButton("Upload resume")
+        self.upload.clicked.connect(self.upload_resume)
+        clear = QPushButton("Clear session")
+        clear.clicked.connect(self.clear_chat)
         self.microphone = QComboBox()
-        self.microphone.setMinimumWidth(220)
-        self.microphone.addItem("System default (Windows)", None)
+        self.microphone.setAccessibleName("Microphone")
         self.refresh_microphones_button = QPushButton("Refresh")
         self.refresh_microphones_button.clicked.connect(self._refresh_microphones)
-
-        self.audio_hint = QLabel("Mic + system audio · transcribed on device")
-        self.audio_hint.setObjectName("sectionHint")
-
-        recording_row.addWidget(self.record_button)
-        recording_row.addSpacing(8)
-        recording_row.addWidget(microphone_label)
-        recording_row.addWidget(self.microphone)
-        recording_row.addWidget(self.refresh_microphones_button)
-        recording_row.addStretch()
-        recording_row.addWidget(self.audio_hint)
-        recording_layout.addLayout(recording_row)
-        root.addWidget(recording_panel)
-
-        # Typed question composer
+        for widget in (self.upload, clear, self.microphone, self.refresh_microphones_button):
+            row.addWidget(widget)
+        controls.addLayout(row)
+        self.audio_hint = QLabel("Microphone and system audio · local transcription")
+        self.audio_hint.setWordWrap(True)
+        controls.addWidget(self.audio_hint)
+        self.questions_empty = QLabel("No questions yet")
+        controls.addWidget(self.questions_empty)
+        self.question_list = QListWidget()
+        self.question_list.currentItemChanged.connect(self._show_selected_question)
+        controls.addWidget(self.question_list)
+        self.answer_header_hint = QLabel("")
+        self.answer_header_hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.answer_header_hint.setWordWrap(True)
+        controls.addWidget(self.answer_header_hint)
         composer = QHBoxLayout()
-        composer.setSpacing(9)
         self.question = QLineEdit()
-        self.question.setPlaceholderText(
-            "Ask an interview, SQL, Python or data engineering question…"
-        )
+        self.question.setPlaceholderText("Ask a question…")
         self.question.returnPressed.connect(self.ask)
-        self.ask_button = QPushButton("Generate answer")
+        self.ask_button = QPushButton("Ask")
         self.ask_button.setObjectName("primaryButton")
         self.ask_button.clicked.connect(self.ask)
         composer.addWidget(self.question, 1)
         composer.addWidget(self.ask_button)
-        root.addLayout(composer)
-
-        self.footer = QLabel(
-            "Ctrl+Alt+R  Record / stop     ·     Ctrl+Alt+H  Hide / restore window     ·     Local transcription · Gemini responses online"
-        )
-        self.footer.setObjectName("sectionHint")
-        self.footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        root.addWidget(self.footer)
+        controls.addLayout(composer)
         self.settings_page = SettingsPage(self.shortcuts, None, self._save_shortcuts,
-                                          self._replace_api_key, self._close_settings, self.pages,
-                                          apply_appearance=self._save_appearance)
-        self.settings_page.setObjectName('settingsRoot')
-        self.settings_page.setAutoFillBackground(True)
-        palette = self.settings_page.palette()
-        palette.setColor(QPalette.ColorRole.Window, QColor('#080d09'))
-        self.settings_page.setPalette(palette)
-        self.pages.addWidget(self.settings_page)
-        self.pages.setCurrentWidget(self.workspace_page)
-        for widget in (subtitle, model_label, microphone_label, self.footer):
-            self.focus_appearance.add(widget, interactive=False)
-        for widget in (self.model, upload, clear, settings, self.hide_button,
-                       self.microphone, self.refresh_microphones_button,
-                       self.question, self.ask_button):
-            self.focus_appearance.add(widget)
-        self.focus_appearance.add(self.record_button, keep_visible=lambda: bool(
-            self.audio and self.audio.is_recording))
-        self.focus_appearance.add(self.audio_hint, keep_visible=lambda: bool(
-            self.audio and self.audio.is_recording) or self._status_warning)
-        self.focus_appearance.add(self.status, keep_visible=lambda: self._status_warning)
-        self._focus_panels = (questions_panel, answer_panel)
-        self._audio_panel = recording_panel
-        self._status_warning = False
+                                         self._replace_api_key, self._close_settings,
+                                         apply_appearance=self._save_appearance)
+        self.settings_scroll = QScrollArea()
+        self.settings_scroll.setWidgetResizable(True)
+        self.settings_scroll.setWidget(self.settings_page)
+        self.settings_page.setStyleSheet(self.settings_page.styleSheet() +
+                                         "SettingsPage {background:#101619;}")
+        self.pages.addWidget(self.settings_scroll)
+        QApplication.instance().focusChanged.connect(self._editing_keys)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -504,6 +351,8 @@ class MainWindow(QMainWindow):
     def _toggle_capture_privacy(self):
         self._capture_privacy_enabled = not self._capture_privacy_enabled
         self._apply_capture_privacy()
+        if self._capture_privacy_state != "unavailable":
+            self._set_status("Capture protection " + self._capture_privacy_state)
 
     def _apply_capture_privacy(self):
         enabled = self._capture_privacy_enabled
@@ -523,22 +372,29 @@ class MainWindow(QMainWindow):
         if not ok and not enabled:
             label = "SCREEN CAPTURE PROTECTION: UNAVAILABLE"
             state = "unavailable"
-        self.privacy_button.setText(label)
+        self.privacy_button.setAccessibleName(label)
+        self.bar.set_protection(state)
         self.privacy_button.setProperty("privacyState", state)
         self.privacy_button.style().unpolish(self.privacy_button)
         self.privacy_button.style().polish(self.privacy_button)
         self._refresh_focus_appearance()
-        active = self._capture_privacy_state == 'on'
-        for panel in self._focus_panels:
-            panel.setStyleSheet('QFrame#surfacePanel { border: 1px solid #38d866; }' if active else '')
-
+        if not ok:
+            self._set_status("Capture protection unavailable", True)
+        elif self.status.text() == "Capture protection unavailable":
+            self._set_status("Ready")
 
     def _toggle_window_visibility(self):
-        """Hide or restore the main window without touching audio or workers."""
-        if self.isVisible():
+        if self.isVisible() and not self.isMinimized():
+            self.settings_page.show_key.setChecked(False)
+            popup = QApplication.activePopupWidget()
+            if popup:
+                popup.close()
             self.hide()
             return
-        self.showNormal()
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
         self.raise_()
         self.activateWindow()
 
@@ -549,14 +405,9 @@ class MainWindow(QMainWindow):
             self.audio = AudioController()
             self.audio.recording_changed.connect(self._recording_changed)
             self.audio.transcript_ready.connect(self._audio_transcript_ready)
-            self.audio.window_visibility_toggle_requested.connect(
-                self._toggle_window_visibility
-            )
             self.audio.error.connect(self._audio_error)
             self.microphone.currentIndexChanged.connect(self._microphone_changed)
             self._refresh_microphones()
-            self.audio.start_hotkey_listener(self.shortcuts)
-            self._update_shortcut_labels()
         except Exception as exc:
             self.audio_hint.setText(
                 "Audio dependencies unavailable. Install requirements-audio-windows.txt"
@@ -601,72 +452,72 @@ class MainWindow(QMainWindow):
     def _release_worker(self, worker):
         self._active_workers.discard(worker)
 
-    def _check_server(self):
-        worker = FunctionWorker(self.gemini.health)
-        worker.signals.result.connect(self._gemini_ok)
-        worker.signals.error.connect(
-            lambda error: self._gemini_unavailable(error)
-        )
-        self._start_worker(worker)
-
-    def _gemini_unavailable(self, error):
-        message = str(error)
-        if "API key not found" in message:
-            self._set_status("Gemini API key missing — open Settings", warning=True)
-        else:
-            self._set_status("Gemini unavailable — check connection / key", warning=True)
-        if self.pages.currentWidget() is self.settings_page:
-            self.settings_page.api_status.setText("Connection failed. Check the API key, model access and internet connection.")
-
     def _set_status(self, text, warning=False):
-        self._status_warning = bool(warning)
-        self.status.setText(text)
-        self._refresh_focus_appearance()
-        if hasattr(self, "settings_page"):
-            self.settings_page.connection_status.setText(text)
-        self.status.setStyleSheet(
-            "color: #ffd58a; background: #382c1b; border: 1px solid #75552b; "
-            "border-radius: 10px; padding: 5px 10px;"
-            if warning else ""
-        )
-
-    def _gemini_ok(self, data):
-        self._set_status("Gemini connected")
-        if self.pages.currentWidget() is self.settings_page:
-            self.settings_page.api_status.setText("Gemini connected successfully.")
-        names = [model.get("name") for model in data.get("models", []) if model.get("name")]
-        if names:
-            self.model.clear()
-            self.model.addItems(names)
-            if self.gemini.chat_model in names:
-                self.model.setCurrentText(self.gemini.chat_model)
+        color = "#ff939d" if warning else "#b8e7d8"
+        for label in (self.status, self.settings_page.connection_status):
+            label.setStyleSheet(f"color:{color}; font-size:13px; font-weight:600;")
+            label.setText(text)
 
     def upload_resume(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Select resume", str(Path.home()),
-            "Documents (*.pdf *.docx *.txt *.md)"
-        )
-        if not path:
+        if self._uploading:
             return
-        self._set_status("Embedding resume with Gemini…")
+        picker = QFileDialog(self, "Select resume", str(Path.home()),
+                             "Documents (*.pdf *.docx *.txt *.md)")
+        picker.setOption(QFileDialog.Option.DontUseNativeDialog)
+        picker.setFileMode(QFileDialog.FileMode.ExistingFile)
+        picker.setWindowFlags(Qt.WindowType.Widget)
+        self.pages.addWidget(picker)
+        self.pages.setCurrentWidget(picker)
+        picker.fileSelected.connect(self._index_resume)
+        picker.finished.connect(self._picker_closed)
+
+    def _picker_closed(self, _result):
+        picker = self.sender()
+        self.pages.setCurrentWidget(self.workspace_page)
+        self.pages.removeWidget(picker)
+        picker.deleteLater()
+
+    def _index_resume(self, path):
+        if self._uploading or not path:
+            return
+        self._uploading = True
+        self.upload.setEnabled(False)
+        self.audio_hint.setStyleSheet("")
+        self.audio_hint.clear()
+        self._set_status("Reading resume…")
         worker = FunctionWorker(self.rag.add_file, path)
-        worker.signals.result.connect(lambda count: self._resume_done(path, count))
-        worker.signals.error.connect(self._show_error)
+        worker.signals.result.connect(self._resume_done)
+        worker.signals.error.connect(self._resume_error)
         self._start_worker(worker)
 
-    def _resume_done(self, path, count):
+    def _resume_done(self, count):
+        self._uploading = False
+        self.upload.setEnabled(True)
         self._set_status(f"Resume ready · {count} sections indexed")
+
+    def _resume_error(self, error):
+        self._uploading = False
+        self.upload.setEnabled(True)
+        self._set_status("Resume upload failed", True)
+        self.audio_hint.setStyleSheet("color:#ff939d")
+        self.audio_hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.audio_hint.setText(error.removeprefix("ValueError: ")[:220] if error.startswith("ValueError:")
+                                else "Could not index this resume. Check provider access and try again.")
 
     def ask(self):
         question = self.question.text().strip()
         if not question:
             return
-        self.gemini.chat_model = self.model.currentText() or GeminiClient.DEFAULT_CHAT_MODEL
+        if self._transcribing or (self.audio and self.audio.is_recording) or not self.ask_button.isEnabled() or self._checking:
+            return
+        if not self.gemini.api_key:
+            self._open_settings(api_tab=True)
+            return
         self.question.clear()
         question_id = self._add_question(question)
         self._active_question_id = question_id
         self.ask_button.setEnabled(False)
-        self._set_status("Preparing Gemini response…")
+        self._set_status("Preparing response…")
         self._begin_answer_stream(question_id)
         worker = FunctionWorker(
             self.generator.answer,
@@ -704,6 +555,7 @@ class MainWindow(QMainWindow):
         return label[:117].rstrip() + ("…" if len(label) > 120 else "")
 
     def _audio_transcript_ready(self, transcript):
+        self._transcribing = False
         question = self._question_label_from_transcript(transcript)
         question_id = self._add_question(question)
         self._active_question_id = question_id
@@ -858,9 +710,7 @@ class MainWindow(QMainWindow):
         if self._selected_question_id == question_id:
             self.answer_header_hint.setText(entry["question"] if entry else "Answer")
             self.answer_view.setHtml(format_response_html(answer))
-            self.answer_view.verticalScrollBar().setValue(
-                self.answer_view.verticalScrollBar().maximum()
-            )
+            self.answer_view.verticalScrollBar().setValue(0)
 
     def _audio_answer_done(self, question_id, question, result):
         transcript, answer = result
@@ -873,25 +723,33 @@ class MainWindow(QMainWindow):
         self._set_status("Ready")
 
     def _recording_changed(self, active):
+        self.audio_hint.setStyleSheet("")
+        self._transcribing = not active
         self.record_button.setProperty("recording", bool(active))
         self.record_button.style().unpolish(self.record_button)
         self.record_button.style().polish(self.record_button)
-        self.record_button.setText("Stop recording" if active else "Start recording")
+        self.bar.set_recording(active)
+        self.record_button.setAccessibleName("Stop recording" if active else "Start recording")
         self.audio_hint.setText(
             f"Recording · {self.shortcuts['record']} stop · {self.shortcuts['visibility']} hide window"
             if active else "Transcribing locally…"
         )
         self.microphone.setEnabled(not active)
         self.refresh_microphones_button.setEnabled(not active)
-        self._set_status(
-            "Recording mic + system audio…" if active else "Transcribing locally…"
-        )
+        self._set_status("Recording…" if active else "Transcribing locally…")
 
     def _toggle_recording(self):
         if self.audio is not None:
+            if not self.audio.is_recording and (self._transcribing or self._checking or not self.ask_button.isEnabled()):
+                return
+            if not self.audio.is_recording and not self.gemini.api_key:
+                self._open_settings(api_tab=True)
+                return
             self.audio.toggle_recording()
 
     def _audio_error(self, message):
+        if message.startswith("Local transcription failed"):
+            self._transcribing = False
         # Audio warnings can arrive while microphone-only recording continues.
         # Do not make the record button look stopped when the mic is still active.
         recording = bool(self.audio and self.audio.is_recording)
@@ -899,13 +757,13 @@ class MainWindow(QMainWindow):
             "Recording (microphone only)" if recording else "Audio error",
             warning=True,
         )
+        self.audio_hint.setStyleSheet("color:#ff939d")
         self.audio_hint.setText(message)
         self.record_button.setProperty("recording", recording)
         self.record_button.style().unpolish(self.record_button)
         self.record_button.style().polish(self.record_button)
-        self.record_button.setText(
-            "Stop recording" if recording else "Start recording"
-        )
+        self.bar.set_recording(recording)
+        self.record_button.setAccessibleName("Stop recording" if recording else "Start recording")
 
     def _answer_done(self, question_id, question, answer):
         self.history.extend([
@@ -916,21 +774,9 @@ class MainWindow(QMainWindow):
         self.ask_button.setEnabled(True)
         self._set_status("Ready")
 
-    def _show_error(self, error):
-        self._stream_render_timer.stop()
-        self.ask_button.setEnabled(True)
-        self._set_status("Error", warning=True)
-        safe_error = html.escape(str(error)[:3000])
-        self.answer_view.setHtml(
-            "<div style='color:#ffb4a8;'>"
-            "<h3>Operation failed</h3>"
-            "<p>Technical details:</p>"
-            f"<pre style='white-space:pre-wrap;color:#ffd7d2;'>{safe_error}</pre>"
-            "<p style='color:#9fb7a6;'>Full details are saved in the application log.</p>"
-            "</div>"
-        )
-
     def clear_chat(self):
+        if not self.ask_button.isEnabled():
+            return
         self.question_list.clear()
         self.question_items.clear()
         self._next_question_id = 1
@@ -947,7 +793,9 @@ class MainWindow(QMainWindow):
         self._set_status("Ready")
 
     def closeEvent(self, event):
-        if self.pages.currentWidget() is self.settings_page:
+        QApplication.instance().focusChanged.disconnect(self._editing_keys)
+        self.hotkeys.clear()
+        if self.pages.currentWidget() is self.settings_scroll:
             self.settings_page.flush_appearance()
         self._stream_render_timer.stop()
         if self.audio is not None:

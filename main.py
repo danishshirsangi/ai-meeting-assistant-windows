@@ -3,6 +3,14 @@ import logging
 import sys
 from pathlib import Path
 
+if __name__ == "__main__" and len(sys.argv) == 4 and sys.argv[1] == "--read-resume":
+    from core.document_loader import export_text
+    export_text(sys.argv[2], sys.argv[3])
+    sys.exit(0)
+
+if (Path(sys.executable).parent / "python312._pth").exists():
+    sys.assistant_portable = True
+
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -12,7 +20,7 @@ from ui.window_chrome import NoTooltips
 
 def main():
     log_options = {}
-    if getattr(sys, "frozen", False):
+    if (getattr(sys, "frozen", False) or getattr(sys, "assistant_portable", False)):
         log_dir = Path(sys.executable).resolve().parent / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
         log_options = {"filename": str(log_dir / "application.log"), "encoding": "utf-8"}

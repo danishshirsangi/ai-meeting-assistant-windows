@@ -1,0 +1,26 @@
+AI Meeting Assistant | Windows x64 | Portable preview
+
+Extract the entire ZIP into a writable folder such as Documents. Keep all files together.
+Launch AI-Meeting-Assistant.exe. Windows 11 x64 is recommended. This local preview is unsigned.
+If startup fails, open a terminal inside the extracted folder and run .\python.exe main.py
+to see diagnostics. Never post logs containing credentials or private meeting content.
+
+Use the gear to choose a provider, model and API key. API access, model availability,
+billing and free quotas depend on the account. A successful key check does not test generation.
+The services menu is ordered with Claude and ChatGPT first. Gemini remains the initial selection.
+The menu beside Record opens resume upload, microphone selection, history and typed questions.
+Drag the bar to move. Drag any edge or corner to resize. Double-click the bar to maximize or restore.
+The shield shows a check when Windows accepts capture protection. A dash means off.
+An exclamation mark means unavailable. Verify protection with your own sharing software.
+Appearance adjusts the background only while protection is on. Settings stay opaque.
+
+Alt+Q hides or restores. Ctrl+Alt+R starts and stops recording from the workspace.
+Open Keyboard Shortcuts to check availability on this PC and change either shortcut.
+Shortcuts pause while entering a new shortcut. Recording continues while hidden.
+Get consent before recording. First transcription needs internet to download Whisper.
+
+Keys and the resume index are stored locally without encryption in data. Do not share a used folder.
+Gemini uses cloud embeddings when configured. Other providers use local keyword lookup.
+Questions, transcripts, recent chat and selected resume text go to the selected provider.
+Changing provider clears chat but retains the resume. Close the app and remove data/vector_db_gemini
+to remove the index. Delete the extracted folder to remove the portable installation.

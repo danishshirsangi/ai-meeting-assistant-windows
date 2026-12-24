@@ -1,6 +1,7 @@
 """Translucent workspace chrome and application-wide tooltip suppression."""
 from PySide6.QtCore import QObject, QEvent, Qt, QRect
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton, QToolTip, QGridLayout
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton, QToolTip, QGridLayout, QSizePolicy
 
 
 def background_alpha(active, amount):
@@ -17,28 +18,65 @@ class NoTooltips(QObject):
         return super().eventFilter(watched, event)
 
 
+def icon(path, color="#e1f1f2", fill="none"):
+    data = (f'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" '
+            f'stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" '
+            f'fill="{fill}"><path d="{path}"/></svg>')
+    image = QPixmap()
+    image.loadFromData(data.encode(), "SVG")
+    return QIcon(image)
+
+
 class TitleBar(QWidget):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
         self.setObjectName("windowTitleBar")
-        self.setStyleSheet("QWidget#windowTitleBar { background: #102219; border-bottom: 1px solid #28573b; }")
+        self.setStyleSheet("QWidget#windowTitleBar { background: transparent; }")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         row = QHBoxLayout(self)
         row.setContentsMargins(12, 3, 5, 3)
-        label = QLabel("AI Meeting Assistant")
-        label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        row.addWidget(label)
-        row.addStretch()
-        maximize = QPushButton("□")
-        maximize.setAccessibleName("Maximize or restore window")
-        maximize.clicked.connect(self.toggle_maximize)
-        close = QPushButton("×")
-        close.setAccessibleName("Close application")
-        close.setStyleSheet("QPushButton { background: #a62d38; color: white; padding: 3px 12px; }")
-        close.clicked.connect(window.close)
-        row.addWidget(maximize)
-        row.addWidget(close)
+        row.setSpacing(4)
+        self.status = QLabel("Ready")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setMinimumWidth(0)
+        self.status.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        row.addWidget(self.status, 1)
+
+        def button(icon, name, callback):
+            control = QPushButton()
+            control.setIcon(icon)
+            control.setObjectName("tool")
+            control.setFixedSize(30, 30)
+            control.setAccessibleName(name)
+            control.setCursor(Qt.CursorShape.PointingHandCursor)
+            control.clicked.connect(callback)
+            row.addWidget(control)
+            return control
+
+        self.record = button(QIcon(), "Start recording", window._toggle_recording)
+        self.record.setObjectName("record")
+        self.set_recording(False)
+        self.tools = button(icon("M4 6h16M4 12h16M4 18h16"), "Workspace and resume", window._toggle_tools)
+        self.privacy = button(QIcon(), "Screen capture protection", window._toggle_capture_privacy)
+        self.settings = button(icon("M10 2h4l.6 2.6 2 .9 2.5-1.1 2 3.5-2 2 .2 2.1-.2 2.1 2 2-2 3.5-2.5-1.1-2 .9L14 22h-4l-.6-2.6-2-.9-2.5 1.1-2-3.5 2-2L4.7 12l.2-2.1-2-2 2-3.5 2.5 1.1 2-.9ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"), "Settings", window._open_settings)
+        self.hide_control = button(icon("M3 3l18 18M9 5q8-2 13 7l-3 4M5 7l-3 5q6 10 15 6M10 10a3 3 0 0 0 4 4"), "Hide", window._toggle_window_visibility)
+        button(icon("M4 12h16"), "Minimize", window.showMinimized)
+        button(icon("M5 5h14v14H5Z"), "Maximize or restore window", self.toggle_maximize)
+        button(icon("M5 5l14 14M5 19L19 5"), "Close application", window.close).setObjectName("exit")
+
+    def set_recording(self, active):
+        if active:
+            self.record.setIcon(icon("M6 6h12v12H6Z", "white", "white"))
+        else:
+            self.record.setIcon(icon("M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0", "#ff768b", "#ff768b"))
+
+    def set_protection(self, state):
+        mark, color = {"on": ("M8 12l3 3 5-6", "#76f5ba"),
+                       "off": ("M8 12h8", "#ffc988"),
+                       "unavailable": ("M12 8v5m0 3v.2", "#ff8592")}[state]
+        self.privacy.setIcon(icon("M12 2l8 3v6q0 7-8 11-8-4-8-11V5Z" + mark, color))
 
     def toggle_maximize(self):
         if self.window.isMaximized():
@@ -102,11 +140,11 @@ class ResizeHandle(QWidget):
         self.setCursor(cursor)
         self.setObjectName("resizeHandle")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet("QWidget#resizeHandle { background-color: rgba(40, 87, 59, 110); }")
+        self.setStyleSheet("QWidget#resizeHandle { background-color: rgba(0, 0, 0, 4); }")
         if horizontal:
-            self.setFixedWidth(7)
+            self.setFixedWidth(9)
         if vertical:
-            self.setFixedHeight(7)
+            self.setFixedHeight(9)
 
     def mousePressEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton or self.window.isMaximized():

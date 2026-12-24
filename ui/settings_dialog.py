@@ -1,8 +1,9 @@
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen, QFont
+from core.providers import PROVIDERS, profile, active_provider
 from ui.shortcut_capture import ShortcutCapture
 from PySide6.QtWidgets import (
-    QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QSlider, QFrame,
+    QComboBox, QCheckBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QSlider, QFrame,
     QPushButton, QTabWidget, QVBoxLayout, QWidget, QStyle, QApplication,
 )
 
@@ -12,7 +13,7 @@ from core.user_settings import DEFAULT_SHORTCUTS, validate_shortcuts, DEFAULT_AP
 class AppearancePreview(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.amount = 60
+        self.amount = 50
         self.setMinimumHeight(165)
         self.setAccessibleName("Workspace appearance preview")
 
@@ -23,25 +24,18 @@ class AppearancePreview(QWidget):
         painter.setPen(QPen(QColor("#36664a"), 1))
         painter.setBrush(QColor("#071710"))
         painter.drawRoundedRect(1, 1, 318, 163, 9, 9)
-        painter.setOpacity(max(.12, 1 - self.amount / 100))
-        painter.setBrush(QColor("#31523e"))
         painter.setPen(Qt.PenStyle.NoPen)
-        for x in (10, 85, 160, 235):
-            painter.drawRoundedRect(x, 12, 67, 16, 4, 4)
-        painter.drawRoundedRect(10, 140, 300, 15, 4, 4)
-        painter.setOpacity(1)
-        painter.setBrush(QColor("#102b1b"))
-        painter.setPen(QPen(QColor("#42ce70"), 1))
-        painter.drawRoundedRect(10, 36, 90, 95, 7, 7)
-        painter.drawRoundedRect(106, 36, 204, 95, 7, 7)
-        painter.setPen(QColor("#effff2"))
+        painter.setBrush(QColor("#526b80"))
+        painter.drawRoundedRect(15, 12, 290, 142, 8, 8)
+        painter.setBrush(QColor("#7897a5"))
+        for y in range(22, 150, 18):
+            painter.drawRoundedRect(26, y, 230, 6, 2, 2)
+        painter.setBrush(QColor(0, 0, 0, round(255 * (1 - self.amount / 100))))
+        painter.drawRoundedRect(55, 20, 210, 70, 8, 8)
+        painter.setPen(QColor("#ffffff"))
         painter.setFont(QFont("Segoe UI", 10))
-        painter.drawText(20, 53, "Questions")
-        painter.drawText(116, 53, "Answer")
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#496b57"))
-        for y in (65, 80, 95):
-            painter.drawRoundedRect(116, y, 170 if y != 95 else 105, 5, 2, 2)
+        painter.drawText(67, 43, "Answer")
+        painter.drawText(67, 69, "Here’s how I’d start…")
         painter.end()
 
 
@@ -65,8 +59,8 @@ class SettingsPage(QWidget):
         header.addWidget(title)
         header.addStretch()
         self.connection_status = QLabel("")
-        self.connection_status.setObjectName("status")
-        header.addWidget(self.connection_status)
+        self.connection_status.hide()
+        self.connection_status.setParent(self)
         layout.addLayout(header)
         self.tabs = QTabWidget()
         self.tabs.setTabPosition(QTabWidget.TabPosition.West)
@@ -93,7 +87,7 @@ class SettingsPage(QWidget):
         self.nav_buttons = []
         for index, (label, icon) in enumerate((
             ("Keyboard Shortcuts", QStyle.StandardPixmap.SP_ComputerIcon),
-            ("Gemini API Key", QStyle.StandardPixmap.SP_DialogApplyButton),
+            ("AI providers", QStyle.StandardPixmap.SP_DialogApplyButton),
             ("Appearance", QStyle.StandardPixmap.SP_DesktopIcon),
         )):
             button = QPushButton(label)
@@ -120,6 +114,9 @@ class SettingsPage(QWidget):
         hint = QLabel("Click a shortcut field, then hold Ctrl or Alt and press a letter, digit or F1–F12. Plus signs are added automatically. Esc cancels.")
         hint.setWordWrap(True)
         form.addRow(hint)
+        self.alt_hint = QLabel("")
+        self.alt_hint.setWordWrap(True)
+        form.addRow(self.alt_hint)
         self.record = ShortcutCapture(shortcuts["record"])
         self.visibility = ShortcutCapture(shortcuts["visibility"])
         for name, field in (("Start / Stop Recording", self.record), ("Hide / Restore Window", self.visibility)):
@@ -148,26 +145,34 @@ class SettingsPage(QWidget):
         api_form = QFormLayout(api)
         api_form.setContentsMargins(24, 24, 24, 24)
         api_form.setVerticalSpacing(16)
-        api_heading = QLabel("Gemini API Key")
+        api_heading = QLabel("AI providers")
         api_heading.setObjectName("settingsHeading")
         api_form.addRow(api_heading)
-        note = QLabel("Your key is stored in the local .env file, not encrypted. Do not share your configured portable folder.")
+        note = QLabel("Keys stay in the unencrypted local .env file. The selected provider receives questions, transcripts and relevant resume excerpts. Switching providers clears chat history.")
         note.setWordWrap(True)
         api_form.addRow(note)
+        self.provider = QComboBox()
+        for code, (label, model, _) in PROVIDERS.items():
+            self.provider.addItem(label, code)
+        api_form.addRow("Provider", self.provider)
+        self.model = QLineEdit()
+        api_form.addRow("Model ID", self.model)
         self.api = QLineEdit(api_key or "")
         self.api.setEchoMode(QLineEdit.EchoMode.Password)
-        self.api.setPlaceholderText("Enter Gemini API key")
-        api_form.addRow("Gemini API key", self.api)
+        self.api.setPlaceholderText("Enter API key")
+        api_form.addRow("API key", self.api)
         show = self.show_key = QPushButton("Show key")
         show.setCheckable(True)
         show.toggled.connect(lambda checked: (
             self.api.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password),
             show.setText("Hide key" if checked else "Show key")
         ))
-        api_form.addRow(show)
+        key_actions = QHBoxLayout()
+        key_actions.addWidget(show)
         paste = QPushButton("Paste key")
         paste.clicked.connect(lambda: self.api.setText(QApplication.clipboard().text().strip()))
-        api_form.addRow(paste)
+        key_actions.addWidget(paste)
+        api_form.addRow(key_actions)
         save_api = QPushButton("Save and check connection")
         save_api.setObjectName("primaryButton")
         save_api.clicked.connect(self.save_api)
@@ -175,13 +180,18 @@ class SettingsPage(QWidget):
         self.api_status = QLabel("")
         self.api_status.setWordWrap(True)
         api_form.addRow(self.api_status)
-        tabs.addTab(api, "Gemini API key")
+        self.provider.currentIndexChanged.connect(self.load_profile)
+        self.api_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.paste = paste
+        self.save_provider = save_api
+        self.provider.setCurrentIndex(self.provider.findData(active_provider()))
+        tabs.addTab(api, "API key")
 
         appearance = QWidget()
         appearance_form = QFormLayout(appearance)
         appearance_form.setContentsMargins(24, 24, 24, 24)
         appearance_form.setVerticalSpacing(16)
-        explanation = QLabel("Adjust real workspace background transparency and control dimming when capture protection is on. This is visual only and never changes Windows capture protection. Questions, answers and Settings stay fully visible.")
+        explanation = QLabel("Adjust the black overlay while capture protection is on. Text and controls stay readable. This slider never changes capture protection.")
         explanation.setWordWrap(True)
         appearance_heading = QLabel("Appearance")
         appearance_heading.setObjectName("settingsHeading")
@@ -189,8 +199,8 @@ class SettingsPage(QWidget):
         appearance_form.addRow(explanation)
         self.transparency = QSlider(Qt.Orientation.Horizontal)
         self.transparency.setRange(0, 100)
-        self.transparency.setValue(60)
-        self.transparency_value = QLabel("60%")
+        self.transparency.setValue(50)
+        self.transparency_value = QLabel("50%")
         slider_row = QHBoxLayout()
         slider_row.addWidget(self.transparency, 1)
         slider_row.addWidget(self.transparency_value)
@@ -200,10 +210,10 @@ class SettingsPage(QWidget):
         slider_layout.addWidget(QLabel("Interface transparency"))
         slider_layout.addLayout(slider_row)
         appearance_form.addRow(slider_card)
-        minimum = QLabel("0% = solid · 100% = nearly clear background; controls retain 12% visibility.")
+        minimum = QLabel("0% = solid · 100% = nearly clear background.")
         minimum.setWordWrap(True)
         appearance_form.addRow(minimum)
-        self.restore_hover = QCheckBox("Restore full opacity on hover")
+        self.restore_hover = QCheckBox("Darken the background while hovering")
         self.restore_hover.setChecked(True)
         hover_card = QFrame()
         hover_card.setObjectName("settingsCard")
@@ -212,7 +222,7 @@ class SettingsPage(QWidget):
         preview_card = QFrame()
         preview_card.setObjectName("settingsCard")
         preview_layout = QVBoxLayout(preview_card)
-        preview_layout.addWidget(QLabel("Live Preview · visual dimming only"))
+        preview_layout.addWidget(QLabel("Live Preview · overlay background"))
         self.preview = AppearancePreview()
         preview_layout.addWidget(self.preview)
         appearance_form.addRow(preview_card)
@@ -265,9 +275,11 @@ class SettingsPage(QWidget):
             if self.apply_appearance:
                 self.apply_appearance(values)
         except OSError:
+            self.appearance_status.setStyleSheet("color:#ff949e;")
             self.appearance_status.setText("Unable to save appearance. Check folder permissions.")
             return False
         self.appearance = values
+        self.appearance_status.setStyleSheet("color:#87e5ba;")
         self.appearance_status.setText("Saved")
         return True
 
@@ -283,6 +295,8 @@ class SettingsPage(QWidget):
         self.visibility.setText(shortcuts["visibility"])
         self.show_key.setChecked(False)
         self.api.setEchoMode(QLineEdit.EchoMode.Password)
+        self.provider.setCurrentIndex(self.provider.findData(active_provider()))
+        self.load_profile()
         self.api.setText(api_key or "")
         self.key_status.clear()
         self.api_status.clear()
@@ -304,20 +318,34 @@ class SettingsPage(QWidget):
             values = validate_shortcuts(self.record.text(), self.visibility.text())
             self.apply_shortcuts(values)
         except (ValueError, OSError, RuntimeError) as exc:
+            self.key_status.setStyleSheet("color:#ff949e;")
             self.key_status.setText(str(exc))
             return
         self.record.cancel_capture()
         self.visibility.cancel_capture()
         self.record.setText(values["record"])
         self.visibility.setText(values["visibility"])
-        self.key_status.setText("Saved. Shortcuts activate when you return to the workspace.")
+        self.key_status.setStyleSheet("color:#87e5ba;")
+        self.key_status.setText("Shortcuts saved.")
+
+    def load_profile(self, *_):
+        code = self.provider.currentData()
+        key, model = profile(code)
+        self.show_key.setChecked(False)
+        self.api.setText(key or "")
+        self.model.setText(model)
+        self.api_status.clear()
+
+    def feedback(self, text, error=False):
+        self.api_status.setStyleSheet("color:#ff949e;" if error else "color:#87e5ba;")
+        self.api_status.setText(text)
 
     def save_api(self):
         try:
             self.apply_key(self.api.text())
         except ValueError as exc:
-            self.api_status.setText(str(exc))
+            self.feedback(str(exc), True)
         except Exception:
-            self.api_status.setText("Could not save key. Check folder permissions and try again.")
+            self.feedback("Could not save key. Check folder permissions and try again.", True)
         else:
-            self.api_status.setText("Saved. Checking Gemini connection…")
+            self.feedback("Checking connection…")

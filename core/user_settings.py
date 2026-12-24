@@ -6,12 +6,12 @@ from pathlib import Path
 
 from dotenv import dotenv_values, set_key
 
-DEFAULT_SHORTCUTS = {"record": "Ctrl+Alt+R", "visibility": "Ctrl+Alt+H"}
+DEFAULT_SHORTCUTS = {"record": "Ctrl+Alt+R", "visibility": "Alt+Q"}
 MODIFIERS = ("Ctrl", "Alt", "Shift")
 
 
 def config_dir():
-    if getattr(sys, "frozen", False):
+    if (getattr(sys, "frozen", False) or getattr(sys, "assistant_portable", False)):
         return Path(sys.executable).resolve().parent / "data"
     return Path(__file__).resolve().parents[1]
 
@@ -63,32 +63,55 @@ def save_shortcuts(shortcuts):
     temporary.replace(path)
 
 
-def saved_api_key():
-    return dotenv_values(config_dir() / ".env").get("GEMINI_API_KEY") or None
+def saved_api_key(name="GEMINI_API_KEY"):
+    return dotenv_values(config_dir() / ".env", interpolate=False).get(name) or None
 
 
-def save_api_key(key):
-    key = key.strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{15,256}", key):
-        raise ValueError("Enter a valid Gemini API key without spaces.")
+def clean_key(value, name="GEMINI_API_KEY"):
+    value = re.sub(r"[\u200b-\u200d\ufeff]", "", value).strip()
+    value = re.sub(r"^(?:export\s+)?" + re.escape(name) + r"\s*=\s*", "", value, flags=re.I)
+    value = re.sub(r"^Bearer\s+", "", value, flags=re.I).strip()
+    if len(value) >= 2 and (value[0], value[-1]) in [('"', '"'), ("'", "'"), ("“", "”")]:
+        value = value[1:-1].strip()
+    if not value or not value.isascii() or not value.isprintable() or " " in value:
+        raise ValueError("Paste one API key. Check for internal spaces or line breaks.")
+    if re.match(r"^[A-Z_]+_API_KEY=", value, re.I):
+        raise ValueError("Choose the matching provider before pasting this key.")
+    return value
+
+
+def save_api_key(key, name="GEMINI_API_KEY", model=None):
+    key = clean_key(key, name)
     folder = config_dir()
     folder.mkdir(parents=True, exist_ok=True)
-    success, _, _ = set_key(str(folder / ".env"), "GEMINI_API_KEY", key)
-    if not success:
-        raise OSError("Could not save the API key.")
+    path = folder / ".env"
+    temporary = folder / ".env.tmp"
+    try:
+        temporary.write_bytes(path.read_bytes() if path.exists() else b"")
+        pairs = {name: key}
+        if model:
+            pairs[name.removesuffix("_API_KEY") + "_MODEL"] = model
+            pairs["ASSISTANT_PROVIDER"] = name.removesuffix("_API_KEY")
+        for field, value in pairs.items():
+            if not set_key(str(temporary), field, value)[0]:
+                raise OSError("Could not save API settings.")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
-DEFAULT_APPEARANCE = {"transparency": 60, "restore_on_hover": True}
+
+DEFAULT_APPEARANCE = {"transparency": 50, "restore_on_hover": False}
 
 
 def normalize_appearance(values):
     if not isinstance(values, dict):
         return DEFAULT_APPEARANCE.copy()
-    amount = values.get("transparency", 60)
-    hover = values.get("restore_on_hover", True)
+    amount = values.get("transparency", 50)
+    hover = values.get("restore_on_hover", False)
     if type(amount) is not int:
-        amount = 60
+        amount = 50
     return {"transparency": max(0, min(100, amount)),
-            "restore_on_hover": hover if type(hover) is bool else True}
+            "restore_on_hover": hover if type(hover) is bool else False}
 
 
 def load_appearance():

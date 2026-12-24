@@ -1,9 +1,10 @@
+import re
 import json
 import math
 import sqlite3
 from pathlib import Path
 
-from core.document_loader import load_document, chunk_text
+from core.document_loader import isolated_text, chunk_text
 
 
 class ResumeRAG:
@@ -40,7 +41,9 @@ class ResumeRAG:
             conn.commit()
 
     def add_file(self, path):
-        text = load_document(path)
+        text = isolated_text(path)
+        if len(text) > 200_000:
+            raise ValueError("Shorten the resume to under 200,000 characters.")
         chunks = chunk_text(text)
         if not chunks:
             raise ValueError(
@@ -49,9 +52,12 @@ class ResumeRAG:
             )
 
         filename = Path(path).name
-        embeddings = self.embedding_client.embed(
-            chunks, purpose="document", titles=[filename] * len(chunks)
-        )
+        if hasattr(self.embedding_client, "embed") and getattr(self.embedding_client, "api_key", True):
+            embeddings = self.embedding_client.embed(
+                chunks, purpose="document", titles=[filename] * len(chunks)
+            )
+        else:
+            embeddings = [[] for _ in chunks]
         if len(embeddings) != len(chunks):
             raise RuntimeError("Gemini returned an unexpected number of embeddings.")
 
@@ -88,6 +94,11 @@ class ResumeRAG:
         if not rows:
             return []
 
+        if not hasattr(self.embedding_client, "embed") or any(v == "[]" for _, v in rows):
+            terms = set(re.findall(r"\w{3,}", question.casefold()))
+            def relevance(row):
+                return len(terms.intersection(re.findall(r"\w{3,}", row[0].casefold())))
+            return [row[0] for row in sorted(rows, key=relevance, reverse=True)[:n_results]]
         query_embedding = self.embedding_client.embed([question], purpose="query")[0]
         ranked = []
         for chunk, embedding_json in rows:
