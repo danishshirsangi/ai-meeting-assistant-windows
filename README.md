@@ -292,6 +292,16 @@ Alt+Q is the new hide/restore default. Existing saved choices are retained.
 
 Claude, OpenAI, Gemini, Groq, OpenRouter, Mistral, Cerebras and DeepSeek use separate keys.
 Model IDs are editable. Generation may require credits even when a connection check succeeds.
-Gemini supports streaming and semantic indexing. Other providers return a complete answer
-and use local keyword retrieval. Relevant resume excerpts are shared with the active provider.
+All providers request streamed answers. Gemini supports semantic indexing. Other providers
+use local keyword retrieval. Relevant resume excerpts are shared with the active provider.
 The local resume database remains unencrypted. Do not redistribute a configured directory.
+
+
+### Response speed
+
+The title bar measures time from submitting a question or stopping recording to the first
+answer text, including local transcription and resume lookup. Green means fast (up to
+1.5 seconds), amber means moderate (under 4 seconds), and red means slow (4 seconds
+or more). The timer stops when text arrives, even while the answer continues. If a
+provider sends the whole answer at once, the time includes the entire generation.
+Cached speech models start loading during recording. First use may require a download.

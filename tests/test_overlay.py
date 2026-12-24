@@ -439,3 +439,34 @@ def test_picker_shortcuts(window, qt_app, tmp_path, monkeypatch):
     from pathlib import Path
     assert [Path(url) for url in urls[:3]] == [Path(f) for f in list(folders.values())[:3]]
     picker.reject()
+
+
+@pytest.mark.parametrize("elapsed,label", [(1.5, "Fast"), (2.5, "Moderate"), (4, "Slow")])
+def test_first_text_latency(window, monkeypatch, elapsed, label):
+    clock = [0]
+    monkeypatch.setattr("ui.latency.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    indicator = window.bar.latency
+    window._recording_changed(False)
+    clock[0] = 1
+    qid = window._add_question("Test")
+    window._active_question_id = qid
+    window._begin_answer_stream(qid)
+    window._answer_progress(" ")
+    assert indicator.timer.isActive()
+    clock[0] = elapsed
+    indicator.refresh()
+    assert ("Slow" if elapsed >= 4 else "Waiting") in indicator.accessibleDescription()
+    window._answer_progress("First")
+    assert "First" in window.answer_view.toPlainText()
+    assert not indicator.timer.isActive()
+    assert label in indicator.accessibleDescription()
+    clock[0] = 10
+    window._answer_progress(" part")
+    assert indicator.seconds == elapsed
+    window._question_error(qid, "disconnected")
+    assert "Interrupted" in indicator.accessibleDescription()
+    assert window.question_items[qid]["answer"].strip() == "First part"
+    window._recording_changed(False)
+    window._audio_error("Local transcription failed")
+    assert not indicator.timer.isActive()
+    assert "Failed" in indicator.accessibleDescription()

@@ -96,8 +96,11 @@ class ResumeRAG:
                 ("resume",),
             ).fetchall()
 
-        if not rows:
+        if not rows or n_results <= 0:
             return []
+        # Ranking cannot change which sections are sent if they all fit.
+        if len(rows) <= n_results:
+            return [chunk for chunk, _ in rows]
 
         if not hasattr(self.embedding_client, "embed") or any(v == "[]" for _, v in rows):
             terms = set(re.findall(r"\w{3,}", question.casefold()))

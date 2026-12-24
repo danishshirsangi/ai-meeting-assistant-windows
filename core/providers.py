@@ -1,4 +1,5 @@
 """Fixed API hosts. Credentials never follow redirects or switch providers."""
+import json
 import os
 import re
 import requests
@@ -47,23 +48,35 @@ class ChatClient:
         self.chat_model = model
         self.root = PROVIDERS[provider][2]
         self.claude = provider == "ANTHROPIC"
+        # A single answer is in flight per client. Reuse TLS connections between turns.
+        self._session = requests.Session()
 
-    def _request(self, path, payload=None):
+    def _request(self, path, payload=None, on_chunk=None):
         headers = ({"x-api-key": self.api_key, "anthropic-version": "2023-06-01"}
                    if self.claude else {"Authorization": "Bearer " + self.api_key})
+        stream = on_chunk is not None
+        if stream:
+            payload = dict(payload, stream=True)
+        request = self._session.request if stream else requests.request
         try:
-            response = requests.request("POST" if payload else "GET", self.root + path,
-                                        headers=headers, json=payload, timeout=(8, 90),
-                                        allow_redirects=False)
+            response = request("POST" if payload else "GET", self.root + path,
+                               headers=headers, json=payload, timeout=(8, 90),
+                               stream=stream, allow_redirects=False)
+            try:
+                if response.status_code in (401, 403):
+                    raise ValueError("Access denied. Check this provider’s API key and permissions.")
+                if response.status_code in (402, 429):
+                    raise RuntimeError("Usage limit reached. Check credits or try again later.")
+                if response.status_code != 200:
+                    raise RuntimeError(f"Provider returned HTTP {response.status_code}. Check model access.")
+                if stream and "application/json" not in response.headers.get("Content-Type", "").lower():
+                    return _read_stream(response, on_chunk)
+                return response.json()
+            finally:
+                if stream:
+                    response.close()
         except requests.RequestException:
-            raise RuntimeError("Connection failed. Check your internet and try again.") from None
-        if response.status_code in (401, 403):
-            raise ValueError("Access denied. Check this provider’s API key and permissions.")
-        if response.status_code in (402, 429):
-            raise RuntimeError("Usage limit reached. Check credits or try again later.")
-        if response.status_code != 200:
-            raise RuntimeError(f"Provider returned HTTP {response.status_code}. Check model access.")
-        return response.json()
+            raise RuntimeError("Connection interrupted. Check your internet and try again.") from None
 
     def health(self):
         # OpenRouter's public model catalog does not validate credentials.
@@ -76,16 +89,70 @@ class ChatClient:
         body = {"model": self.chat_model, "messages": messages}
         if self.claude:
             body.update(system=messages[0]["content"], messages=messages[1:], max_tokens=4096)
-            data = self._request("/messages", body)
+        data = self._request("/messages" if self.claude else "/chat/completions", body, on_chunk)
+        if isinstance(data, str):
+            return data
+        # Some endpoints return ordinary JSON even when streaming was requested.
+        if self.claude:
             answer = "".join(part.get("text", "") for part in data["content"])
         else:
-            data = self._request("/chat/completions", body)
             answer = data["choices"][0]["message"]["content"]
         if not answer or not answer.strip():
             raise RuntimeError("Empty response. Try a different model.")
         if on_chunk:
             on_chunk(answer)
         return answer
+
+
+def _read_stream(response, on_chunk):
+    """Forward only visible answer text from Claude and chat-completions events."""
+    parts = []
+    complete = False
+    size = 64 if "chunked" in response.headers.get("Transfer-Encoding", "").lower() else 1
+    for line in response.iter_lines(chunk_size=size):
+        if not line.startswith(b"data:"):
+            continue
+        raw = line[5:].strip()
+        if raw == b"[DONE]":
+            complete = True
+            break
+        if not raw:
+            continue
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            raise RuntimeError("Invalid response stream.") from None
+        kind = event.get("type")
+        if kind == "error" or event.get("error"):
+            raise RuntimeError("The provider interrupted the response.")
+        if kind == "message_stop":
+            complete = True
+            break
+        text = None
+        reason = None
+        if kind == "content_block_delta":
+            delta = event.get("delta", {})
+            if delta.get("type") == "text_delta":
+                text = delta.get("text")
+        elif kind == "message_delta":
+            reason = event.get("delta", {}).get("stop_reason")
+        elif event.get("choices"):
+            choice = event["choices"][0]
+            text = (choice.get("delta") or {}).get("content")
+            reason = choice.get("finish_reason")
+        if isinstance(text, str) and text:
+            parts.append(text)
+            on_chunk(text)
+        if reason in ("max_tokens", "length", "content_filter", "error"):
+            raise RuntimeError("The provider stopped before completing the answer.")
+        if reason in ("stop", "end_turn", "stop_sequence"):
+            complete = True
+    if not complete:
+        raise RuntimeError("The response stream closed early.")
+    answer = "".join(parts)
+    if not answer.strip():
+        raise RuntimeError("Empty response. Try a different model.")
+    return answer
 
 
 def fetch_models(provider, key):

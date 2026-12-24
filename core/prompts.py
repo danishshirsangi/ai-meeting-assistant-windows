@@ -201,6 +201,10 @@ RESPONSE STYLE
 - Avoid excessive headings, repetitive conclusions and unnecessary disclaimers.
 '''
 
+# Skip the long business-case checklist on focused technical questions.
+TECHNICAL_PROMPT = (SYSTEM_PROMPT.split("AGGREGATE VS SEGMENT")[0]
+                    + SYSTEM_PROMPT[SYSTEM_PROMPT.index("FOLLOW-UP /"):])
+
 def build_messages(question, retrieved_chunks, history):
     context = "\n\n".join(retrieved_chunks) if retrieved_chunks else "No relevant resume context was retrieved."
     # Route terse follow-ups using the preceding question, without carrying
@@ -212,7 +216,7 @@ def build_messages(question, retrieved_chunks, history):
         technical_guidance = build_technical_guidance(previous)
     system_content = SYSTEM_PROMPT
     if technical_guidance:
-        system_content += "\n\n" + technical_guidance
+        system_content = TECHNICAL_PROMPT + "\n\n" + technical_guidance
     system_content += "\n\nRelevant professional context (may be incomplete):\n" + context
     messages = [{"role": "system", "content": system_content}]
     messages.extend(history[-8:])

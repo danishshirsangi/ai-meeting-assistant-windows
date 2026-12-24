@@ -1,12 +1,34 @@
 from pathlib import Path
 import logging
 import sys
+import threading
 
 logger = logging.getLogger(__name__)
 _MODEL = None
+_MODEL_LOCK = threading.Lock()
 
 
-def _get_model():
+def warm_up():
+    """Load already downloaded weights while the user is speaking."""
+    if _MODEL is not None or _MODEL_LOCK.locked():
+        return
+
+    def load_cached():
+        try:
+            _get_model(local_only=True)
+        except Exception:
+            # A first-run download still happens only at transcription time.
+            logger.debug("No cached speech model available for warm-up")
+
+    threading.Thread(target=load_cached, name="SpeechWarmup", daemon=True).start()
+
+
+def _get_model(local_only=False):
+    with _MODEL_LOCK:
+        return _load_model(local_only)
+
+
+def _load_model(local_only):
     global _MODEL
     if _MODEL is None:
         try:
@@ -20,7 +42,7 @@ def _get_model():
         # The model downloads on first use and is cached by Hugging Face.
         # CPU int8 is the baseline for broad compatibility with Windows PCs.
         logger.info("Loading local faster-whisper base model (first run may download it)")
-        options = {}
+        options = {"local_files_only": local_only}
         if (getattr(sys, "frozen", False) or getattr(sys, "assistant_portable", False)):
             cache = Path(sys.executable).resolve().parent / "models"
             cache.mkdir(parents=True, exist_ok=True)

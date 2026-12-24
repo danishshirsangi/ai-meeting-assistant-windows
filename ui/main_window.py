@@ -100,7 +100,7 @@ class MainWindow(QMainWindow):
         # entire rich-text document for every token.
         self._stream_render_timer = QTimer(self)
         self._stream_render_timer.setSingleShot(True)
-        self._stream_render_timer.setInterval(120)
+        self._stream_render_timer.setInterval(80)
         self._stream_render_timer.timeout.connect(self._render_streamed_answer)
 
         self._closing = False
@@ -693,6 +693,7 @@ class MainWindow(QMainWindow):
         if not self.gemini.api_key:
             self._open_settings(api_tab=True)
             return
+        self.bar.latency.begin()
         self.question.clear()
         question_id = self._add_question(question)
         self._active_question_id = question_id
@@ -820,9 +821,10 @@ class MainWindow(QMainWindow):
         if self._closing:
             return
         entry = self.question_items.get(question_id)
+        self.bar.latency.fail()
         partial_answer = self._streamed_answer if question_id == self._active_question_id else ""
         if entry is not None:
-            # Keep whatever Gemini streamed before the request failed.
+            # Keep whatever the provider streamed before the request failed.
             entry["answer"] = partial_answer
             entry["status"] = "partial_error" if partial_answer.strip() else "error"
         self._stream_render_timer.stop()
@@ -860,15 +862,22 @@ class MainWindow(QMainWindow):
         if self._closing:
             return
         self._streamed_answer += token
-        self._set_status("Generating answer…")
-        if self._selected_question_id == self._active_question_id:
-            if not self._stream_render_timer.isActive():
-                self._stream_render_timer.start()
+        if self.bar.latency.timer.isActive():
+            if not token.strip():
+                return
+            self.bar.latency.first_text()
+            self._set_status("Answering…")
+            if self._selected_question_id == self._active_question_id:
+                self._render_streamed_answer()
+            return
+        if self._selected_question_id == self._active_question_id and not self._stream_render_timer.isActive():
+            self._stream_render_timer.start()
 
     def _audio_answer_progress(self, token):
         self._answer_progress(token)
 
     def _begin_answer_stream(self, question_id):
+        self.bar.latency.begin()
         self._stream_render_timer.stop()
         self._streamed_answer = ""
         if self._selected_question_id == question_id:
@@ -891,6 +900,10 @@ class MainWindow(QMainWindow):
             scrollbar.setValue(scrollbar.maximum())
 
     def _finish_answer_stream(self, question_id, answer):
+        if answer.strip():
+            self.bar.latency.first_text()
+        else:
+            self.bar.latency.fail()
         self._stream_render_timer.stop()
         entry = self.question_items.get(question_id)
         if entry is not None:
@@ -915,6 +928,14 @@ class MainWindow(QMainWindow):
         self._set_status("Ready")
 
     def _recording_changed(self, active):
+        if self._closing:
+            return
+        if active:
+            self.bar.latency.reset()
+            from audio.transcriber import warm_up
+            warm_up()
+        else:
+            self.bar.latency.begin()
         self.audio_hint.setStyleSheet("")
         self._transcribing = not active
         self.record_button.setProperty("recording", bool(active))
@@ -939,10 +960,13 @@ class MainWindow(QMainWindow):
             if not self.audio.is_recording and not self.gemini.api_key:
                 self._open_settings(api_tab=True)
                 return
+            if self.audio.is_recording:
+                self.bar.latency.begin()
             self.audio.toggle_recording()
 
     def _audio_error(self, message):
         if message.startswith("Local transcription failed"):
+            self.bar.latency.fail()
             self._transcribing = False
         # Audio warnings can arrive while microphone-only recording continues.
         # Do not make the record button look stopped when the mic is still active.
@@ -972,6 +996,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._closing = True
+        self.bar.latency.reset()
         self.settings_page.clear_sensitive_fields()
         self._dismiss_lists()
         self.history.clear()

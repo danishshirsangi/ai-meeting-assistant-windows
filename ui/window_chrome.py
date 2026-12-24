@@ -1,7 +1,8 @@
 """Translucent workspace chrome and application-wide tooltip suppression."""
 from PySide6.QtCore import QObject, QEvent, Qt, QRect
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton, QToolTip, QGridLayout, QSizePolicy, QToolButton
+from ui.latency import LatencyLabel
+from PySide6.QtWidgets import QVBoxLayout, QWidget, QHBoxLayout, QLabel, QPushButton, QToolTip, QGridLayout, QSizePolicy, QToolButton
 
 
 def background_alpha(active, amount):
@@ -58,7 +59,12 @@ class TitleBar(QWidget):
         self.status.setMinimumWidth(0)
         self.status.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        row.addWidget(self.status, 5)
+        self.latency = LatencyLabel(self)
+        info = QVBoxLayout()
+        info.setSpacing(1)
+        info.addWidget(self.status)
+        info.addWidget(self.latency)
+        row.addLayout(info, 5)
 
         captions = {"Workspace and resume": "History", "Screen capture protection": "Privacy",
                     "Minimize": "Min", "Maximize or restore window": "Max", "Close application": "Close"}
@@ -91,8 +97,11 @@ class TitleBar(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        small = self.width() < 480
+        small = self.width() < 690
+        compact = self.width() < 400
+        self.layout().setSpacing(2 if compact else 4)
         for control in self.findChildren(QToolButton):
+            control.setMinimumWidth(27 if compact else 34)
             control.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if small else
                                        Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             control.setFixedHeight(34 if small else 46)
