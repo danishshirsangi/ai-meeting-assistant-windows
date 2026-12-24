@@ -1,10 +1,7 @@
 name: Windows CI
 
 on:
-  push:
-    branches: [mybranch, main]
-  pull_request:
-    branches: [mybranch, main]
+  workflow_dispatch:
 
 jobs:
   core-tests:

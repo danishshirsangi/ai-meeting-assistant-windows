@@ -1,17 +1,5 @@
 name: Build Windows Portable
 on:
-  push:
-    branches: [Dev-Setup]
-    paths:
-      - '.github/workflows/windows-build.yml'
-      - 'packaging/**'
-      - 'main.py'
-      - 'core/**'
-      - 'audio/**'
-      - 'ui/**'
-      - 'tests/**'
-      - 'assets/**'
-      - 'requirements*.txt'
   workflow_dispatch:
     inputs:
       version:
