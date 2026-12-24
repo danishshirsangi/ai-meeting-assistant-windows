@@ -40,6 +40,11 @@ class ResumeRAG:
         with self._connect() as conn:
             conn.commit()
 
+    def resume_name(self):
+        with self._connect() as conn:
+            row = conn.execute("SELECT filename FROM chunks WHERE source_type='resume' LIMIT 1").fetchone()
+        return row[0] if row else None
+
     def add_file(self, path):
         text = isolated_text(path)
         if len(text) > 200_000:

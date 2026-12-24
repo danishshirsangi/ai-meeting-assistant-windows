@@ -22,7 +22,8 @@ from ui.rich_text import format_response_html
 from ui.worker import FunctionWorker
 from ui.settings_dialog import SettingsPage
 from core.user_settings import load_shortcuts, save_shortcuts, save_api_key, load_appearance, save_appearance
-from ui.window_chrome import TitleBar, ResizableFrame, background_alpha
+from ui.inline_choice import InlineChoice
+from ui.window_chrome import glyph, TitleBar, ResizableFrame, background_alpha
 
 
 class MainWindow(QMainWindow):
@@ -49,14 +50,22 @@ class MainWindow(QMainWindow):
             QPushButton:hover, QPushButton:focus, QLineEdit:focus { border-color:#69dcac; }
             QPushButton:disabled { color:#89949a; }
             QPushButton#primaryButton { background:#72e1b1; color:#08261d; font-weight:700; }
-            QPushButton#tool, QPushButton#record, QPushButton#exit {
-                font: 18px "Segoe UI Symbol"; padding:0; border:none; background:rgba(255,255,255,22);
+            QLabel#appTitle { font-size:19px; font-weight:600; }
+            QLabel#section { font-size:15px; font-weight:600; color:#c8e8df; }
+            QToolButton { font-size:11px; color:#e6f0f1; border-radius:7px; }
+            QListWidget::item { padding:7px; border-radius:5px; }
+            QListWidget::item:selected { background:#245349; color:#effff8; }
+            QListWidget::item:hover { background:#2f464b; }
+            QListWidget#choiceList { background:#182328; border-color:#69dcac; padding:4px; }
+            QComboBox:hover, QComboBox:focus { border-color:#69dcac; }
+            QToolButton#tool, QToolButton#record, QToolButton#exit {
+                font: 11px "Segoe UI"; padding:0; border:none; background:rgba(255,255,255,22);
             }
-            QPushButton#tool:hover, QPushButton#record:hover { background:#475356; }
-            QPushButton#exit:hover, QPushButton#record[recording="true"] { background:#b42644; }
-            QPushButton#record { color:#ff8592; }
-            QPushButton#tool[privacyState="on"] { color:#76f5ba; }
-            QPushButton#tool[privacyState="unavailable"] { color:#ff949e; }
+            QToolButton#tool:hover, QToolButton#record:hover { background:#475356; }
+            QToolButton#exit:hover, QToolButton#record[recording="true"] { background:#b42644; }
+            QToolButton#record { color:#ff8592; }
+            QToolButton#tool[privacyState="on"] { color:#76f5ba; }
+            QToolButton#tool[privacyState="unavailable"] { color:#ff949e; }
             QScrollArea { border:none; background:#101619; }
             QScrollBar:vertical { background:transparent; width:8px; }
             QScrollBar::handle:vertical { background:#738486; border-radius:4px; min-height:20px; }
@@ -87,9 +96,11 @@ class MainWindow(QMainWindow):
         self._stream_render_timer.setInterval(120)
         self._stream_render_timer.timeout.connect(self._render_streamed_answer)
 
+        self._closing = False
         self._transcribing = False
         self._uploading = False
         self._checking = None
+        self.setup_step = None
         self._tools_open = False
         self._collapsed = None
         self._build_ui()
@@ -115,7 +126,7 @@ class MainWindow(QMainWindow):
             if action:
                 if action == "visibility":
                     self._toggle_window_visibility()
-                elif self.pages.currentWidget() is self.workspace_page:
+                elif self.pages.currentWidget() is self.workspace_page or (self.audio and self.audio.is_recording):
                     self._toggle_recording()
                 return True, 0
         return super().nativeEvent(kind, message)
@@ -169,11 +180,14 @@ class MainWindow(QMainWindow):
             self._finish_check("Could not save. Check folder permissions.", True)
             return
         if self.provider != code:
-            self.clear_chat()
+            # Keep the visible Q&A archive, isolate context sent to each provider.
+            self.history.clear()
         self.provider, self.gemini = code, candidate
         self.rag.embedding_client = candidate
         self.generator = AnswerGenerator(candidate, self.rag)
         self._finish_check(PROVIDERS[code][0] + " · Key saved")
+        if self.setup_step == 1:
+            self._close_settings()
 
     def _provider_error(self, error):
         message = "Connection failed. Check internet and model access."
@@ -201,6 +215,30 @@ class MainWindow(QMainWindow):
                 self.setGeometry(self._collapsed)
             self._collapsed = None
 
+    def start_setup(self):
+        """Offer missing setup steps once per launch in the existing window."""
+        if self.gemini.api_key and self.rag.resume_name():
+            return
+        self._open_settings(api_tab=True)
+        self._set_step(2 if self.gemini.api_key else 1)
+
+    def _set_step(self, step):
+        self.setup_step = step
+        self.settings_page.setup_step(step)
+        self.settings_scroll.verticalScrollBar().setValue(0)
+        self.settings_page.back.setFocus()
+        for control in (self.bar.tools, self.bar.settings, self.bar.record):
+            control.setVisible(step is None)
+        if step == 1:
+            self._set_status("Connect a provider or skip this step")
+        elif step == 2:
+            self._set_status("Resume is optional")
+
+    def _dismiss_lists(self):
+        for field in (self.microphone, self.settings_page.provider):
+            if field.options is not None:
+                field.hidePopup()
+
     def _toggle_tools(self):
         if isinstance(self.pages.currentWidget(), QFileDialog):
             self.pages.currentWidget().reject()
@@ -208,6 +246,7 @@ class MainWindow(QMainWindow):
         if self.pages.currentWidget() is not self.workspace_page:
             self._close_settings()
             return
+        self._dismiss_lists()
         self._tools_open = not self._tools_open
         if self._tools_open:
             self._expand()
@@ -221,6 +260,8 @@ class MainWindow(QMainWindow):
             self._close_settings()
             return
         self._expand()
+        self._dismiss_lists()
+        self.settings_page.display_resume(self.rag.resume_name())
         self.settings_page.set_appearance(self.appearance)
         self.settings_page.refresh(self.shortcuts, self.gemini.api_key,
                                    self.status.text(), api_tab=api_tab or not self.gemini.api_key)
@@ -231,12 +272,22 @@ class MainWindow(QMainWindow):
             self.settings_page.alt_hint.setText(
                 f"Alt + letter or digit · {len(free)} of 36 available here · " + " ".join(free))
         self.pages.setCurrentWidget(self.settings_scroll)
+        self.settings_scroll.verticalScrollBar().setValue(0)
         self.bar.settings.setFocus()
 
     def _close_settings(self):
         if self._checking:
             self._set_status("Wait for connection check…")
             return
+        self._dismiss_lists()
+        if self.setup_step == 1 and not self.rag.resume_name():
+            self.settings_page.clear_sensitive_fields()
+            self._set_step(2)
+            return
+        if self.setup_step:
+            self._set_step(None)
+            if not self._uploading:
+                self._set_status("Ready" if self.gemini.api_key else "Add an API key in Settings")
         if not self.settings_page.flush_appearance():
             return
         self.settings_page.clear_sensitive_fields()
@@ -296,29 +347,43 @@ class MainWindow(QMainWindow):
         self.tools.setWidgetResizable(True)
         tools = QWidget()
         controls = QVBoxLayout(tools)
+        tools.setObjectName("sessionTools")
+        tools.setStyleSheet("QWidget#sessionTools {background:#131d21; border-radius:10px;}")
+        controls.setContentsMargins(14, 12, 14, 12)
+        controls.setSpacing(8)
         self.tools.setWidget(tools)
         root.addWidget(self.tools, 1)
         self.tools.hide()
         row = QHBoxLayout()
         self.upload = QPushButton("Upload resume")
         self.upload.clicked.connect(self.upload_resume)
-        clear = QPushButton("Clear session")
-        clear.clicked.connect(self.clear_chat)
-        self.microphone = QComboBox()
+        self.upload.setIcon(glyph("resume"))
+        self.microphone = InlineChoice()
         self.microphone.setAccessibleName("Microphone")
+        self.microphone.setPlaceholderText("System default")
         self.refresh_microphones_button = QPushButton("Refresh")
         self.refresh_microphones_button.clicked.connect(self._refresh_microphones)
-        for widget in (self.upload, clear, self.microphone, self.refresh_microphones_button):
+        self.refresh_microphones_button.setIcon(glyph("refresh"))
+        self.microphone.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        for widget in (self.upload, QLabel("Microphone"), self.microphone, self.refresh_microphones_button):
             row.addWidget(widget)
+        row.setStretch(2, 1)
         controls.addLayout(row)
         self.audio_hint = QLabel("Microphone and system audio · local transcription")
         self.audio_hint.setWordWrap(True)
         controls.addWidget(self.audio_hint)
-        self.questions_empty = QLabel("No questions yet")
+        self.audio_hint.setStyleSheet("color:#aabfc5; font-size:12px;")
+        self.history_heading = QLabel("Session history")
+        self.history_heading.setObjectName("section")
+        controls.addWidget(self.history_heading)
+        self.questions_empty = QLabel("Record or type a question. Answers stay here until you close the app.")
         controls.addWidget(self.questions_empty)
         self.question_list = QListWidget()
+        self.question_list.setAccessibleName("Session questions")
+        self.question_list.setMinimumHeight(86)
         self.question_list.currentItemChanged.connect(self._show_selected_question)
         controls.addWidget(self.question_list)
+        self.question_list.hide()
         self.answer_header_hint = QLabel("")
         self.answer_header_hint.setTextFormat(Qt.TextFormat.PlainText)
         self.answer_header_hint.setWordWrap(True)
@@ -328,6 +393,7 @@ class MainWindow(QMainWindow):
         self.question.setPlaceholderText("Ask a question…")
         self.question.returnPressed.connect(self.ask)
         self.ask_button = QPushButton("Ask")
+        self.ask_button.setIcon(glyph("ask"))
         self.ask_button.setObjectName("primaryButton")
         self.ask_button.clicked.connect(self.ask)
         composer.addWidget(self.question, 1)
@@ -336,7 +402,9 @@ class MainWindow(QMainWindow):
         self.settings_page = SettingsPage(self.shortcuts, None, self._save_shortcuts,
                                          self._replace_api_key, self._close_settings,
                                          apply_appearance=self._save_appearance)
+        self.settings_page.attach.clicked.connect(self.upload_resume)
         self.settings_scroll = QScrollArea()
+        self.settings_page.tabs.currentChanged.connect(self._tab_changed)
         self.settings_scroll.setWidgetResizable(True)
         self.settings_scroll.setWidget(self.settings_page)
         self.settings_page.setStyleSheet(self.settings_page.styleSheet() +
@@ -344,11 +412,16 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.settings_scroll)
         QApplication.instance().focusChanged.connect(self._editing_keys)
 
+    def _tab_changed(self, index):
+        self._dismiss_lists()
+        self.settings_scroll.verticalScrollBar().setValue(0)
+
     def showEvent(self, event):
         super().showEvent(event)
         self._apply_capture_privacy()
 
     def _toggle_capture_privacy(self):
+        self._dismiss_lists()
         self._capture_privacy_enabled = not self._capture_privacy_enabled
         self._apply_capture_privacy()
         if self._capture_privacy_state != "unavailable":
@@ -385,6 +458,10 @@ class MainWindow(QMainWindow):
 
     def _toggle_window_visibility(self):
         if self.isVisible() and not self.isMinimized():
+            self._dismiss_lists()
+            if isinstance(QApplication.focusWidget(), ShortcutCapture):
+                self.bar.settings.setFocus()
+                self._bind_keys()
             self.settings_page.show_key.setChecked(False)
             popup = QApplication.activePopupWidget()
             if popup:
@@ -459,13 +536,40 @@ class MainWindow(QMainWindow):
             label.setText(text)
 
     def upload_resume(self):
-        if self._uploading:
+        if self._uploading or self._checking:
             return
+        self._dismiss_lists()
+        self._picker_origin = self.pages.currentWidget()
         picker = QFileDialog(self, "Select resume", str(Path.home()),
                              "Documents (*.pdf *.docx *.txt *.md)")
         picker.setOption(QFileDialog.Option.DontUseNativeDialog)
         picker.setFileMode(QFileDialog.FileMode.ExistingFile)
         picker.setWindowFlags(Qt.WindowType.Widget)
+        picker.setStyleSheet("""
+            QFileDialog { background:#131d21; }
+            QTreeView, QListView { background:#182328; selection-background-color:#245349; }
+            QHeaderView::section { background:#203036; color:#dce9ea; padding:6px; border:none; }
+            QToolButton { background:#25373c; padding:5px; }
+            QToolButton:hover { background:#355157; }
+            QLabel#location { color:#b8e7d8; padding:6px; }
+        """)
+        # The standard file dialog creates extra popup windows for these lists.
+        # Show the path and the single supported filter as inline labels instead.
+        for combo in picker.findChildren(QComboBox):
+            location = combo.objectName() == "lookInCombo"
+            text = picker.directory().absolutePath() if location else combo.currentText()
+            label = QLabel(text, picker)
+            label.setObjectName("location")
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setWordWrap(True)
+            picker.layout().replaceWidget(combo, label)
+            combo.hide()
+            if location:
+                picker.directoryEntered.connect(label.setText)
+                combo.currentTextChanged.connect(label.setText)
+        for edit in picker.findChildren(QLineEdit):
+            edit.setCompleter(None)
+        picker.setLabelText(QFileDialog.DialogLabel.Accept, "Attach resume")
         self.pages.addWidget(picker)
         self.pages.setCurrentWidget(picker)
         picker.fileSelected.connect(self._index_resume)
@@ -473,7 +577,7 @@ class MainWindow(QMainWindow):
 
     def _picker_closed(self, _result):
         picker = self.sender()
-        self.pages.setCurrentWidget(self.workspace_page)
+        self.pages.setCurrentWidget(self._picker_origin)
         self.pages.removeWidget(picker)
         picker.deleteLater()
 
@@ -482,6 +586,8 @@ class MainWindow(QMainWindow):
             return
         self._uploading = True
         self.upload.setEnabled(False)
+        self.settings_page.attach.setEnabled(False)
+        self.settings_page.display_resume(self.rag.resume_name(), "Reading resume…")
         self.audio_hint.setStyleSheet("")
         self.audio_hint.clear()
         self._set_status("Reading resume…")
@@ -493,7 +599,11 @@ class MainWindow(QMainWindow):
     def _resume_done(self, count):
         self._uploading = False
         self.upload.setEnabled(True)
-        self._set_status(f"Resume ready · {count} sections indexed")
+        self.settings_page.attach.setEnabled(True)
+        self.settings_page.display_resume(self.rag.resume_name(), "Resume ready")
+        if self.setup_step == 2:
+            self._close_settings()
+        self._set_status(f"Resume ready · {count} sections indexed" if self.gemini.api_key else "Resume ready · Add a key in Settings")
 
     def _resume_error(self, error):
         self._uploading = False
@@ -503,6 +613,9 @@ class MainWindow(QMainWindow):
         self.audio_hint.setTextFormat(Qt.TextFormat.PlainText)
         self.audio_hint.setText(error.removeprefix("ValueError: ")[:220] if error.startswith("ValueError:")
                                 else "Could not index this resume. Check provider access and try again.")
+
+        self.settings_page.attach.setEnabled(True)
+        self.settings_page.display_resume(self.rag.resume_name(), self.audio_hint.text(), True)
 
     def ask(self):
         question = self.question.text().strip()
@@ -555,6 +668,8 @@ class MainWindow(QMainWindow):
         return label[:117].rstrip() + ("…" if len(label) > 120 else "")
 
     def _audio_transcript_ready(self, transcript):
+        if self._closing:
+            return
         self._transcribing = False
         question = self._question_label_from_transcript(transcript)
         question_id = self._add_question(question)
@@ -593,6 +708,8 @@ class MainWindow(QMainWindow):
         item = QListWidgetItem(f"Q{question_id:02d}  {visible}")
         item.setData(Qt.ItemDataRole.UserRole, question_id)
         self.question_list.addItem(item)
+        self.history_heading.setText(f"Session history   ·   {self.question_list.count()}")
+        self.question_list.setVisible(True)
         self.questions_empty.hide()
         self.question_list.setCurrentItem(item)
         self.question_list.scrollToBottom()
@@ -609,7 +726,9 @@ class MainWindow(QMainWindow):
         self._selected_question_id = question_id
         question = entry["question"]
         self.answer_header_hint.setText(question)
-        if entry["status"] == "pending":
+        if entry["status"] == "pending" and question_id == self._active_question_id and self._streamed_answer:
+            self._render_streamed_answer()
+        elif entry["status"] == "pending":
             self.answer_view.setHtml(
                 "<p style='color:#9fb7d6;'>Generating answer…</p>"
             )
@@ -631,6 +750,8 @@ class MainWindow(QMainWindow):
             self.answer_view.clear()
 
     def _question_error(self, question_id, error):
+        if self._closing:
+            return
         entry = self.question_items.get(question_id)
         partial_answer = self._streamed_answer if question_id == self._active_question_id else ""
         if entry is not None:
@@ -669,6 +790,8 @@ class MainWindow(QMainWindow):
         self._set_status(stage)
 
     def _answer_progress(self, token):
+        if self._closing:
+            return
         self._streamed_answer += token
         self._set_status("Generating answer…")
         if self._selected_question_id == self._active_question_id:
@@ -713,6 +836,8 @@ class MainWindow(QMainWindow):
             self.answer_view.verticalScrollBar().setValue(0)
 
     def _audio_answer_done(self, question_id, question, result):
+        if self._closing:
+            return
         transcript, answer = result
         self.history.extend([
             {"role": "user", "content": "Live interview transcript:\n" + transcript},
@@ -740,6 +865,8 @@ class MainWindow(QMainWindow):
 
     def _toggle_recording(self):
         if self.audio is not None:
+            if not self.audio.is_recording and self.pages.currentWidget() is not self.workspace_page:
+                return
             if not self.audio.is_recording and (self._transcribing or self._checking or not self.ask_button.isEnabled()):
                 return
             if not self.audio.is_recording and not self.gemini.api_key:
@@ -766,6 +893,8 @@ class MainWindow(QMainWindow):
         self.record_button.setAccessibleName("Stop recording" if recording else "Start recording")
 
     def _answer_done(self, question_id, question, answer):
+        if self._closing:
+            return
         self.history.extend([
             {"role": "user", "content": question},
             {"role": "assistant", "content": answer},
@@ -774,25 +903,15 @@ class MainWindow(QMainWindow):
         self.ask_button.setEnabled(True)
         self._set_status("Ready")
 
-    def clear_chat(self):
-        if not self.ask_button.isEnabled():
-            return
-        self.question_list.clear()
-        self.question_items.clear()
-        self._next_question_id = 1
-        self._active_question_id = None
-        self._selected_question_id = None
-        self.questions_empty.show()
-        self.answer_view.clear()
-        self.answer_header_hint.setText(
-            "Your latest answer will appear here. Select a question to revisit its answer."
-        )
-        self.history.clear()
-        self._streamed_answer = ""
-        self._stream_render_timer.stop()
-        self._set_status("Ready")
-
     def closeEvent(self, event):
+        self._closing = True
+        self.settings_page.clear_sensitive_fields()
+        self._dismiss_lists()
+        self.history.clear()
+        self.question_items.clear()
+        self.question_list.clear()
+        self.answer_view.clear()
+        self._streamed_answer = ""
         QApplication.instance().focusChanged.disconnect(self._editing_keys)
         self.hotkeys.clear()
         if self.pages.currentWidget() is self.settings_scroll:

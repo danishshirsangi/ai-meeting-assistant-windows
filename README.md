@@ -162,9 +162,9 @@ Hiding the window does not stop an active recording.
 
 Use **Capture privacy** to request Windows display-affinity exclusion for the main window. This feature depends on Windows version and capture API support. It is not guaranteed in every app; do not treat it as a security control.
 
-### Clear a session
+### Revisit a session
 
-**Clear session** removes the visible question list, generated answers and in-memory conversation context. It does not delete the saved resume index or API key.
+Open **History** and select a question to see its answer. Questions and answers remain in memory through hiding, minimizing, Settings and provider changes. Switching providers resets the outgoing conversation context. Closing the application ends the session and discards its history. The saved resume and API keys remain on the device.
 
 ## Project structure
 
@@ -279,7 +279,8 @@ This preview is unsigned and has not undergone the manual workflow’s Windows D
 
 ### Settings and shortcuts
 
-Use the gear for Keyboard Shortcuts, AI providers and Appearance. The menu opens
+Startup offers an API key and a resume when missing. Choose **Set up later** on either step.
+Use Settings for Keyboard Shortcuts, AI providers, Resume and Appearance. History opens
 history, microphone selection, typed questions and resume import in the same window.
 The black background starts at 50% transparency when protection is active. Protection off
 uses a solid background. The slider does not change Windows display affinity.

@@ -74,6 +74,7 @@ def main():
 
     window = MainWindow()
     window.show()
+    window.start_setup()
     sys.exit(app.exec())
 
 

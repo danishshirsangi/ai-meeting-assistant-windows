@@ -218,3 +218,112 @@ def test_worker_answer(window, qt_app):
     qt_app.processEvents()
     assert window.answer_view.toPlainText().strip() == "Yes"
     assert window.ask_button.isEnabled()
+
+
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("provider", [False, True])
+def test_inline_choices(window, qt_app, protected, provider):
+    if not protected:
+        window._toggle_capture_privacy()
+    if provider:
+        window._open_settings(api_tab=True)
+        field = window.settings_page.provider
+    else:
+        window._toggle_tools()
+        field = window.microphone
+        field.addItems(["first", "second"])
+    qt_app.processEvents()
+    QTest.mouseClick(field, Qt.MouseButton.LeftButton)
+    qt_app.processEvents()
+    choices = field.options
+    assert choices and choices.isVisible() and choices.window() is window
+    assert not choices.isWindow() and qt_app.activePopupWidget() is None
+    index = 1 if field.currentIndex() != 1 else 0
+    point = choices.visualItemRect(choices.item(index)).center()
+    QTest.mouseClick(choices.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert field.currentIndex() == index and field.options is None
+    field.showPopup()
+    QTest.keyClick(field.options, Qt.Key.Key_Escape)
+    assert field.options is None
+    field.showPopup()
+    window._toggle_window_visibility()
+    assert field.options is None
+    window._toggle_window_visibility()
+    field.showPopup()
+    window._toggle_capture_privacy()
+    assert field.options is None
+    field.showPopup()
+    if provider:
+        window.settings_page.tabs.setCurrentIndex(3)
+    else:
+        window._toggle_tools()
+    assert field.options is None
+
+
+def test_setup_skip_and_attach_later(window, qt_app, tmp_path):
+    window.gemini.api_key = None
+    window.start_setup()
+    page = window.settings_page
+    assert window.setup_step == 1 and page.tabs.currentIndex() == 1
+    page.api.setText("unsaved")
+    page.back.click()
+    assert window.setup_step == 2 and page.tabs.currentIndex() == 3
+    assert not page.api.text()
+    page.back.click()
+    assert window.pages.currentWidget() is window.workspace_page
+    assert window.setup_step is None
+    window.bar.settings.click()
+    page.nav_buttons[3].click()
+    page.attach.click()
+    picker = window.pages.currentWidget()
+    assert isinstance(picker, QFileDialog)
+    assert not any(c.isVisible() for c in picker.findChildren(ui.QComboBox))
+    picker.reject()
+    assert window.pages.currentWidget() is window.settings_scroll
+    assert page.tabs.currentIndex() == 3
+    path = tmp_path / "cv.txt"
+    path.write_text("Python engineer")
+    window._index_resume(str(path))
+    assert window.pool.waitForDone(5000)
+    qt_app.processEvents()
+    assert "cv.txt" in page.resume_name.text()
+    page.back.click()
+    window.gemini.api_key = "example"
+    window.start_setup()
+    assert window.pages.currentWidget() is window.workspace_page
+
+
+def test_history_survives_switch(window, qt_app):
+    first = window._add_question("Earlier question")
+    window._answer_done(first, "Earlier question", "Earlier answer")
+    window._open_settings()
+    candidate = providers.make_client("GROQ", "example", "test-model")
+    window._checking = ("GROQ", candidate)
+    window._provider_ready({})
+    assert not window.history
+    window._close_settings()
+    second = window._add_question("Latest question")
+    window._answer_done(second, "Latest question", "Latest answer")
+    window._toggle_tools()
+    window.question_list.setCurrentRow(0)
+    assert "Earlier answer" in window.answer_view.toPlainText()
+    window._toggle_window_visibility()
+    window._toggle_window_visibility()
+    assert window.question_list.count() == 2
+    window.question_list.setCurrentRow(1)
+    assert "Latest answer" in window.answer_view.toPlainText()
+
+
+def test_setup_success(window, tmp_path, qt_app):
+    window.gemini.api_key = None
+    window.start_setup()
+    window._checking = ("GROQ", providers.make_client("GROQ", "example", "test-model"))
+    window._provider_ready({})
+    assert window.setup_step == 2
+    path = tmp_path / "sample.txt"
+    path.write_text("Analyst")
+    window._index_resume(str(path))
+    assert window.pool.waitForDone(5000)
+    qt_app.processEvents()
+    assert window.setup_step is None
+    assert window.pages.currentWidget() is window.workspace_page

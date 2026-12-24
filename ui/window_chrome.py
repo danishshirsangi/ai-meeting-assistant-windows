@@ -1,7 +1,7 @@
 """Translucent workspace chrome and application-wide tooltip suppression."""
 from PySide6.QtCore import QObject, QEvent, Qt, QRect
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton, QToolTip, QGridLayout, QSizePolicy
+from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton, QToolTip, QGridLayout, QSizePolicy, QToolButton
 
 
 def background_alpha(active, amount):
@@ -27,6 +27,22 @@ def icon(path, color="#e1f1f2", fill="none"):
     return QIcon(image)
 
 
+GLYPHS = {
+    "resume": "M5 2h9l5 5v15H5ZM14 2v6h5M8 12h8M8 16h6",
+    "key": "M14 11a6 6 0 1 0-2-3L3 17v4h4v-3h3v-3Z",
+    "keys": "M2 5h20v14H2ZM6 9h1m4 0h1m4 0h1M6 12h1m4 0h1m4 0h1M8 15h8",
+    "appearance": "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20ZM12 2v20",
+    "history": "M3 5v6h6M3 11a9 9 0 1 1 2 7M12 7v5l4 2",
+    "refresh": "M3 5v6h6M3 11a9 9 0 1 1 2 7",
+    "back": "M20 12H4l7-7M4 12l7 7",
+    "ask": "M3 3l18 9-18 9 4-9ZM7 12h14",
+}
+
+
+def glyph(name):
+    return icon(GLYPHS[name])
+
+
 class TitleBar(QWidget):
     def __init__(self, window):
         super().__init__(window)
@@ -42,23 +58,30 @@ class TitleBar(QWidget):
         self.status.setMinimumWidth(0)
         self.status.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        row.addWidget(self.status, 1)
+        row.addWidget(self.status, 5)
 
+        captions = {"Workspace and resume": "History", "Screen capture protection": "Privacy",
+                    "Minimize": "Min", "Maximize or restore window": "Max", "Close application": "Close"}
         def button(icon, name, callback):
-            control = QPushButton()
+            control = QToolButton()
+            control.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            control.setText(captions.get(name, name))
             control.setIcon(icon)
             control.setObjectName("tool")
-            control.setFixedSize(30, 30)
+            control.setFixedHeight(46)
+            control.setMinimumWidth(34)
+            control.setMaximumWidth(58)
+            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             control.setAccessibleName(name)
             control.setCursor(Qt.CursorShape.PointingHandCursor)
             control.clicked.connect(callback)
-            row.addWidget(control)
+            row.addWidget(control, 1)
             return control
 
         self.record = button(QIcon(), "Start recording", window._toggle_recording)
         self.record.setObjectName("record")
         self.set_recording(False)
-        self.tools = button(icon("M4 6h16M4 12h16M4 18h16"), "Workspace and resume", window._toggle_tools)
+        self.tools = button(glyph("history"), "Workspace and resume", window._toggle_tools)
         self.privacy = button(QIcon(), "Screen capture protection", window._toggle_capture_privacy)
         self.settings = button(icon("M10 2h4l.6 2.6 2 .9 2.5-1.1 2 3.5-2 2 .2 2.1-.2 2.1 2 2-2 3.5-2.5-1.1-2 .9L14 22h-4l-.6-2.6-2-.9-2.5 1.1-2-3.5 2-2L4.7 12l.2-2.1-2-2 2-3.5 2.5 1.1 2-.9ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"), "Settings", window._open_settings)
         self.hide_control = button(icon("M3 3l18 18M9 5q8-2 13 7l-3 4M5 7l-3 5q6 10 15 6M10 10a3 3 0 0 0 4 4"), "Hide", window._toggle_window_visibility)
@@ -66,7 +89,16 @@ class TitleBar(QWidget):
         button(icon("M5 5h14v14H5Z"), "Maximize or restore window", self.toggle_maximize)
         button(icon("M5 5l14 14M5 19L19 5"), "Close application", window.close).setObjectName("exit")
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        small = self.width() < 480
+        for control in self.findChildren(QToolButton):
+            control.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if small else
+                                       Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            control.setFixedHeight(34 if small else 46)
+
     def set_recording(self, active):
+        self.record.setText("Stop" if active else "Record")
         if active:
             self.record.setIcon(icon("M6 6h12v12H6Z", "white", "white"))
         else:
