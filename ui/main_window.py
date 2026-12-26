@@ -717,7 +717,7 @@ class MainWindow(QMainWindow):
         self._uploading = False
         self.upload.setEnabled(True)
         self.settings_page.drop_zone.setEnabled(True)
-        self.settings_page.display_resume(self.rag.resume_name(), "Resume ready")
+        self.settings_page.display_resume(self.rag.resume_name(), "Resume ready · " + ("local keyword index" if self.rag.last_index_mode == "keyword" else "semantic index"))
         if self.setup_step == 2:
             self._close_settings()
         self._set_status(f"Resume ready · {count} sections indexed" if is_configured(self.gemini) else "Resume ready · Add a key in Settings")
