@@ -91,7 +91,7 @@ class TitleBar(QWidget):
         self.privacy = button(QIcon(), "Screen capture protection", window._toggle_capture_privacy)
         self.settings = button(icon("M10 2h4l.6 2.6 2 .9 2.5-1.1 2 3.5-2 2 .2 2.1-.2 2.1 2 2-2 3.5-2.5-1.1-2 .9L14 22h-4l-.6-2.6-2-.9-2.5 1.1-2-3.5 2-2L4.7 12l.2-2.1-2-2 2-3.5 2.5 1.1 2-.9ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"), "Settings", window._open_settings)
         self.hide_control = button(icon("M3 3l18 18M9 5q8-2 13 7l-3 4M5 7l-3 5q6 10 15 6M10 10a3 3 0 0 0 4 4"), "Hide", window._toggle_window_visibility)
-        button(icon("M4 12h16"), "Minimize", window.showMinimized)
+        button(icon("M4 12h16"), "Minimize", window._minimize_window)
         button(icon("M5 5h14v14H5Z"), "Maximize or restore window", self.toggle_maximize)
         button(icon("M5 5l14 14M5 19L19 5"), "Close application", window.close).setObjectName("exit")
 

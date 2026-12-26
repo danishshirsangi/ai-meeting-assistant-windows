@@ -8,7 +8,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPushButton, QScrollArea, QApplication, QSizePolicy, QStackedWidget, QTextBrowser,
-    QListWidget, QListWidgetItem, QVBoxLayout, QWidget,
+    QListWidget, QListWidgetItem, QVBoxLayout, QWidget, QSystemTrayIcon, QMenu,
 )
 
 from core.answer_generator import AnswerGenerator
@@ -33,6 +33,11 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(
             QIcon(str(Path(__file__).resolve().parents[1] / "assets" / "interview-copilot.svg"))
         )
+        self.tray = None
+        self._tray_mode = sys.platform == "win32" and QSystemTrayIcon.isSystemTrayAvailable()
+        if self._tray_mode:
+            # A conventional Windows tool window with an explicit tray entry.
+            self.setWindowFlag(Qt.WindowType.Tool, True)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -111,6 +116,7 @@ class MainWindow(QMainWindow):
         self._tools_open = False
         self._collapsed = None
         self._build_ui()
+        self._setup_tray()
         self.hotkeys = Hotkeys(self)
         self._setup_audio()
         if not is_configured(self.gemini):
@@ -121,7 +127,7 @@ class MainWindow(QMainWindow):
 
     def _bind_keys(self):
         failed = self.hotkeys.bind(self.shortcuts)
-        self.hide_button.setEnabled("visibility" in self.hotkeys.registered.values())
+        self.hide_button.setEnabled(self.tray is not None or "visibility" in self.hotkeys.registered.values())
         self.hide_button.setAccessibleName("Hide or restore " + self.shortcuts["visibility"])
         if failed:
             self._set_status("Shortcut unavailable · " + ", ".join(failed), True)
@@ -528,6 +534,29 @@ class MainWindow(QMainWindow):
         elif self.status.text() == "Capture protection unavailable":
             self._set_status("Ready")
 
+    def _setup_tray(self):
+        if not self._tray_mode:
+            return
+        self.tray = QSystemTrayIcon(self.windowIcon(), self)
+        self.tray.setToolTip("AI Meeting Assistant")
+        self.tray_menu = QMenu(self)
+        self.tray_menu.addAction("Restore window", self._restore_window)
+        self.tray_menu.addAction("Quit AI Meeting Assistant", self.close)
+        self.tray.setContextMenu(self.tray_menu)
+        self.tray.activated.connect(self._tray_activated)
+        self.tray.show()
+
+    def _tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self._restore_window()
+
+    def _minimize_window(self):
+        if self.tray is not None:
+            if self.isVisible():
+                self._toggle_window_visibility()
+        else:
+            self.showMinimized()
+
     def _toggle_window_visibility(self):
         if self.isVisible() and not self.isMinimized():
             self._dismiss_lists()
@@ -539,6 +568,11 @@ class MainWindow(QMainWindow):
             if popup:
                 popup.close()
             self.hide()
+            return
+        self._restore_window()
+
+    def _restore_window(self):
+        if self._closing:
             return
         if self.isMinimized():
             self.showNormal()
@@ -1028,3 +1062,6 @@ class MainWindow(QMainWindow):
         if self.audio is not None:
             self.audio.shutdown()
         event.accept()
+        if self.tray is not None:
+            self.tray.hide()
+            QTimer.singleShot(0, QApplication.instance().quit)

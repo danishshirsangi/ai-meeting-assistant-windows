@@ -2,6 +2,7 @@ from pathlib import Path
 import logging
 import sys
 import threading
+from audio.hinglish import romanize_hindi
 
 logger = logging.getLogger(__name__)
 _MODEL = None
@@ -59,7 +60,9 @@ def transcribe_local(audio_path):
     model = _get_model()
     segments, info = model.transcribe(
         str(path),
-        language="en",
+        language=None,
+        task="transcribe",
+        multilingual=True,
         vad_filter=True,
         beam_size=5,
     )
@@ -71,4 +74,4 @@ def transcribe_local(audio_path):
         getattr(info, "language", "unknown"),
         getattr(info, "duration", 0.0) or 0.0,
     )
-    return text.strip()
+    return romanize_hindi(text.strip())

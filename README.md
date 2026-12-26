@@ -310,3 +310,10 @@ Cached speech models start loading during recording. First use may require a dow
 ### Local AI providers
 
 Choose **Ollama · Free (local)** or **LM Studio · Free (local)** in Settings. Install the respective local server separately, download a compatible text model and start the server. Refresh lists installed models on localhost (Ollama port 11434, LM Studio port 1234). Ollama needs no key for local inference; LM Studio has optional token authentication. The assistant does not install model weights, silently use another provider, or guarantee low latency on a CPU. Local server settings determine whether inference stays on the device. Cloud free-tier quotas and eligibility vary by provider. Model refresh runs asynchronously on startup and when selecting a configured provider; the current selection is retained if discovery fails.
+
+
+### Window recovery and speech language
+
+On Windows with an available notification area, the assistant uses a tool window and a normal system tray icon with Restore and Quit actions. Minimize sends it to the tray. Alt+Q remains available if registered; the tray provides an alternative if a shortcut is occupied. If the tray is unavailable, normal taskbar minimization is retained. The process is not hidden from Task Manager.
+
+Local faster-whisper now detects mixed languages rather than forcing English and converts Hindi transcript words to Roman-script Hinglish without a second AI call. English and technical terms already recognized in English stay unchanged. Transliteration and mixed-language recognition are best effort; model errors, rapid code switching, and non-Hindi languages may need correction. Answers are prompted to use English or natural Roman Hinglish. Multilingual decoding may take extra time compared with English-only recognition.

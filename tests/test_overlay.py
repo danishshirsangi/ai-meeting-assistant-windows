@@ -20,6 +20,7 @@ def window(qt_app, monkeypatch, tmp_path):
     monkeypatch.setattr(ui, "config_dir", lambda: tmp_path)
     monkeypatch.setattr(ui, "profile", lambda name: (None, "gemini-test"))
     monkeypatch.setattr(ui.MainWindow, "_setup_audio", lambda self: None)
+    monkeypatch.setattr(ui.QSystemTrayIcon, "isSystemTrayAvailable", lambda: False)
     monkeypatch.setattr(ui, "set_window_capture_exclusion", lambda w, enabled: (True, "mock"))
     monkeypatch.setattr(ui.Hotkeys, "__init__", lambda self, w: self.__dict__.update(api=None, registered={}))
     w = ui.MainWindow()
@@ -543,3 +544,12 @@ def test_local_provider_ui(window):
     assert "Free" in page.provider.currentText()
     page.provider.setCurrentIndex(page.provider.findData("LMSTUDIO"))
     assert page.api.isEnabled() and "Optional" in page.api.placeholderText()
+
+
+def test_minimize_fallback_and_restore(window, qt_app):
+    window._minimize_window()
+    qt_app.processEvents()
+    assert window.isMinimized()
+    window._restore_window()
+    qt_app.processEvents()
+    assert window.isVisible() and not window.isMinimized()

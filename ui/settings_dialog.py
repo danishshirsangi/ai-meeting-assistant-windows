@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QPushButton, QTabWidget, QVBoxLayout, QWidget, QApplication,
 )
 
-from core.user_settings import DEFAULT_SHORTCUTS, validate_shortcuts, DEFAULT_APPEARANCE, normalize_appearance
+from core.user_settings import DEFAULT_SHORTCUTS, validate_shortcuts, DEFAULT_APPEARANCE, normalize_appearance, saved_api_key
 
 
 class SettingsPage(QWidget):
@@ -415,8 +415,8 @@ class SettingsPage(QWidget):
         # Preserve the current typed/selected model, including if it is not in the catalog.
         # Only replace the unsaved local placeholder with a discovered model.
         if code in LOCAL_PROVIDERS and names and (not current or current == PROVIDERS[code][1]):
-            _, saved = profile(code)
-            if saved == PROVIDERS[code][1] and current not in names:
+            saved = saved_api_key(code + "_MODEL")
+            if not saved and current not in names:
                 current = names[0]
         current = current or PROVIDERS[code][1]
         self.model.blockSignals(True)
