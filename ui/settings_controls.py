@@ -13,6 +13,7 @@ class KeyField(QLineEdit):
         self.setAccessibleName("API key")
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.saved_suffix = ""
+        self.has_saved_key = False
         self.eye = self.addAction(icon("M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 0-6 0a3 3 0 0 0 6 0"),
                                   QLineEdit.ActionPosition.TrailingPosition)
         self.eye.setText("Reveal last six characters")
@@ -21,16 +22,32 @@ class KeyField(QLineEdit):
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(lambda: self.eye.setChecked(False))
         self.eye.toggled.connect(self.toggle_suffix)
-        self.textChanged.connect(lambda: self.eye.setChecked(False))
+        self.textChanged.connect(self._sync_eye)
         self.set_saved(None)
 
     def set_saved(self, key):
         self.eye.setChecked(False)
         self.clear()
+        self.has_saved_key = bool(key)
         self.saved_suffix = key[-6:] if key and len(key) > 6 else ""
         self.setPlaceholderText("************" if key else "Enter API key")
+        self._sync_eye()
+
+    def _sync_eye(self, *_):
+        self.eye.setChecked(False)
+        self.eye.setEnabled(bool(self.text()) or self.has_saved_key)
+        self._eye_icon(False)
+
+    def _eye_icon(self, checked):
+        path = "M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 0-6 0a3 3 0 0 0 6 0"
+        self.eye.setIcon(icon(path if checked else path + "M3 3L21 21"))
+        self.eye.setText("Hide key suffix" if checked else "Reveal last six characters")
 
     def toggle_suffix(self, checked):
+        self._eye_icon(checked)
+        if checked and not (self.text() or self.has_saved_key):
+            self.eye.setChecked(False)
+            return
         if checked:
             self.timer.start(6000)
         else:
@@ -39,7 +56,7 @@ class KeyField(QLineEdit):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if self.eye.isChecked():
+        if self.eye.isChecked() and (self.text() or self.has_saved_key):
             value = self.text()
             tail = (value[-6:] if len(value) > 6 else "") if value else self.saved_suffix
             painter = QPainter(self)
