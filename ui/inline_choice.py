@@ -27,8 +27,13 @@ class InlineChoice(QComboBox):
         if self.options is not None or not self.count() or not self.isEnabled():
             return
         root = self.window()
+        # Release the implicit grab from the opening mouse press so the list receives clicks.
+        if QWidget.mouseGrabber() is self:
+            self.releaseMouse()
         choices = self.options = QListWidget(root)
         choices.setObjectName("choiceList")
+        choices.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        choices.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         choices.setAccessibleName(self.accessibleName() + " options")
         choices.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         choices.addItems([self.itemText(i) for i in range(self.count())])
@@ -75,6 +80,9 @@ class InlineChoice(QComboBox):
             return False
         kind = event.type()
         inside = isinstance(obj, QWidget) and (obj is options or options.isAncestorOf(obj))
+        # Qt may deliver mouse events to the window before its child viewport.
+        if not inside and kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease) and hasattr(event, "globalPosition"):
+            inside = options.rect().contains(options.mapFromGlobal(event.globalPosition().toPoint()))
         if kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
             self.hidePopup()
             self.setFocus()
