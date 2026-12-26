@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.answer_generator import AnswerGenerator
-from core.providers import discover_models, active_provider, profile, make_client, PROVIDERS
+from core.providers import discover_models, active_provider, profile, make_client, PROVIDERS, LOCAL_PROVIDERS, is_configured
 from core.user_settings import clean_key, config_dir, migrate_keys
 from ui.hotkeys import Hotkeys
 from ui.shortcut_capture import ShortcutCapture
@@ -21,7 +21,7 @@ from ui.windows_window_privacy import set_window_capture_exclusion
 from ui.rich_text import format_response_html
 from ui.worker import FunctionWorker
 from ui.settings_dialog import SettingsPage
-from core.user_settings import load_shortcuts, save_shortcuts, save_api_key, load_appearance, save_appearance
+from core.user_settings import load_shortcuts, save_shortcuts, save_api_key, save_local_provider, load_appearance, save_appearance
 from ui.inline_choice import InlineChoice
 from ui.window_chrome import glyph, TitleBar, ResizableFrame, background_alpha
 
@@ -113,7 +113,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self.hotkeys = Hotkeys(self)
         self._setup_audio()
-        if not self.gemini.api_key:
+        if not is_configured(self.gemini):
             self._set_status("Add an API key in Settings", True)
         else:
             self._set_status("Ready")
@@ -154,11 +154,18 @@ class MainWindow(QMainWindow):
         finally:
             self._bind_keys()
 
+    def _provider_selected(self, *_):
+        code = self.settings_page.provider.currentData()
+        key, _ = profile(code)
+        if key or code in LOCAL_PROVIDERS:
+            self._request_catalog(code, key)
+
     def _refresh_models(self):
         page = self.settings_page
         code = page.provider.currentData()
         try:
-            key = clean_key(page.api.text() or profile(code)[0] or "", code + "_API_KEY")
+            raw = page.api.text() or profile(code)[0] or ""
+            key = None if code == "OLLAMA" or (code == "LMSTUDIO" and not raw) else clean_key(raw, code + "_API_KEY")
         except ValueError as exc:
             page.feedback(str(exc), True)
             return
@@ -180,22 +187,26 @@ class MainWindow(QMainWindow):
         self.catalog_jobs.discard(worker)
 
     def _catalog_ready(self, result):
-        code, generation, names = result
+        code, generation, names, *errors = result
         if self._closing or generation != self.catalog_versions.get(code):
             return
         page = self.settings_page
         if names:
             page.catalogs[code] = names
+            page.catalog_errors.pop(code, None)
             page.update_models(code)
-        elif page.provider.currentData() == code:
-            page.catalog_status.setText("Couldn’t refresh. Check your key or enter a model ID.")
+        else:
+            page.catalog_errors[code] = (errors[0] if errors else "Model refresh failed. Check your key and try again.")
+            if page.provider.currentData() == code:
+                page.catalog_status.setText(page.catalog_errors[code] + (" Last successful list retained." if page.catalogs.get(code) else ""))
 
     def _replace_api_key(self, key, check=True):
         if self._transcribing or self._active_workers or (self.audio and self.audio.is_recording):
             raise ValueError("Finish the current operation first.")
         page = self.settings_page
         code = page.provider.currentData()
-        key = clean_key(key or profile(code)[0] or "", code + "_API_KEY")
+        raw = key or profile(code)[0] or ""
+        key = None if code == "OLLAMA" or (code == "LMSTUDIO" and not raw) else clean_key(raw, code + "_API_KEY")
         candidate = make_client(code, key, page.model.currentText().strip())
         self._checking = (code, candidate)
         page.show_key.setChecked(False)
@@ -212,13 +223,17 @@ class MainWindow(QMainWindow):
         page = self.settings_page
         for field in (page.provider, page.api, page.model, page.paste, page.refresh_button, page.save_provider):
             field.setEnabled(True)
+        page.apply_provider_controls()
         self._set_status(message, error)
         page.feedback(message, error)
 
     def _provider_ready(self, _data):
         code, candidate = self._checking
         try:
-            save_api_key(candidate.api_key, code + "_API_KEY", candidate.chat_model)
+            if code in LOCAL_PROVIDERS:
+                save_local_provider(code, candidate.chat_model, candidate.api_key)
+            else:
+                save_api_key(candidate.api_key, code + "_API_KEY", candidate.chat_model)
         except (ValueError, OSError):
             self._finish_check("Could not save. Check folder permissions.", True)
             return
@@ -229,13 +244,13 @@ class MainWindow(QMainWindow):
         self.rag.embedding_client = candidate
         self.generator = AnswerGenerator(candidate, self.rag)
         self.settings_page.api.set_saved(candidate.api_key)
-        self._finish_check(PROVIDERS[code][0] + " · Key saved")
+        self._finish_check(PROVIDERS[code][0] + (" · Local model saved" if code in LOCAL_PROVIDERS else " · Key saved"))
         self._request_catalog(code, candidate.api_key)
         if self.setup_step == 1:
             self._close_settings()
 
     def _provider_error(self, error):
-        message = "Connection failed. Check internet and model access."
+        message = ("Local connection failed. Start the local server and choose an installed model." if self._checking and self._checking[0] in LOCAL_PROVIDERS else "Connection failed. Check internet and model access.")
         if any(word in error.lower() for word in ("401", "403", "api_key_invalid", "access denied")):
             message = "Access denied. Check the API key and permissions."
         elif "429" in error or "limit reached" in error:
@@ -264,14 +279,14 @@ class MainWindow(QMainWindow):
         """Offer missing setup steps once per launch in the existing window."""
         for code in PROVIDERS:
             key, _ = profile(code)
-            if key:
+            if key or code in LOCAL_PROVIDERS:
                 self._request_catalog(code, key)
-        if self.gemini.api_key and self.rag.resume_name():
+        if is_configured(self.gemini) and self.rag.resume_name():
             if self.migration_error:
                 self._set_status("Old keys could not be encrypted. Check folder permissions.", True)
             return
         self._open_settings(api_tab=True)
-        self._set_step(2 if self.gemini.api_key else 1)
+        self._set_step(2 if is_configured(self.gemini) else 1)
         if self.migration_error:
             self.settings_page.feedback("Could not encrypt old keys. Check file permissions before continuing.", True)
 
@@ -317,7 +332,7 @@ class MainWindow(QMainWindow):
         self.settings_page.display_resume(self.rag.resume_name())
         self.settings_page.set_appearance(self.appearance)
         self.settings_page.refresh(self.shortcuts, self.gemini.api_key,
-                                   self.status.text(), api_tab=api_tab or not self.gemini.api_key)
+                                   self.status.text(), api_tab=api_tab or not is_configured(self.gemini))
         if self.hotkeys.api:
             self.hotkeys.clear()
             free = self.hotkeys.available_alt()
@@ -340,7 +355,7 @@ class MainWindow(QMainWindow):
         if self.setup_step:
             self._set_step(None)
             if not self._uploading:
-                self._set_status("Ready" if self.gemini.api_key else "Add an API key in Settings")
+                self._set_status("Ready" if is_configured(self.gemini) else "Add an API key in Settings")
         if not self.settings_page.flush_appearance():
             return
         self.settings_page.clear_sensitive_fields()
@@ -457,6 +472,7 @@ class MainWindow(QMainWindow):
                                          apply_appearance=self._save_appearance)
         self.settings_page.attach.clicked.connect(self.upload_resume)
         self.settings_page.refresh_models.connect(self._refresh_models)
+        self.settings_page.provider.currentIndexChanged.connect(self._provider_selected)
         self.settings_page.drop_zone.selected.connect(self._index_resume)
         self.settings_page.drop_zone.rejected.connect(self._invalid_drop)
         self.settings_scroll = QScrollArea()
@@ -670,7 +686,7 @@ class MainWindow(QMainWindow):
         self.settings_page.display_resume(self.rag.resume_name(), "Resume ready")
         if self.setup_step == 2:
             self._close_settings()
-        self._set_status(f"Resume ready · {count} sections indexed" if self.gemini.api_key else "Resume ready · Add a key in Settings")
+        self._set_status(f"Resume ready · {count} sections indexed" if is_configured(self.gemini) else "Resume ready · Add a key in Settings")
 
     def _resume_error(self, error):
         self._uploading = False
@@ -690,7 +706,7 @@ class MainWindow(QMainWindow):
             return
         if self._transcribing or (self.audio and self.audio.is_recording) or not self.ask_button.isEnabled() or self._checking:
             return
-        if not self.gemini.api_key:
+        if not is_configured(self.gemini):
             self._open_settings(api_tab=True)
             return
         self.bar.latency.begin()
@@ -957,7 +973,7 @@ class MainWindow(QMainWindow):
                 return
             if not self.audio.is_recording and (self._transcribing or self._checking or not self.ask_button.isEnabled()):
                 return
-            if not self.audio.is_recording and not self.gemini.api_key:
+            if not self.audio.is_recording and not is_configured(self.gemini):
                 self._open_settings(api_tab=True)
                 return
             if self.audio.is_recording:

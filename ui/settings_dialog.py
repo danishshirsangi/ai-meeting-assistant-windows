@@ -1,6 +1,6 @@
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
-from core.providers import PROVIDERS, profile, active_provider
+from core.providers import PROVIDERS, profile, active_provider, provider_label, LOCAL_PROVIDERS
 from ui.inline_choice import InlineChoice
 from ui.window_chrome import glyph, icon
 from ui.settings_controls import KeyField, ResumeDrop, AppearancePreview
@@ -127,15 +127,17 @@ class SettingsPage(QWidget):
         self.api_heading = api_heading = QLabel("AI providers")
         api_heading.setObjectName("settingsHeading")
         api_form.addRow(api_heading)
-        note = QLabel("Windows encrypts saved keys for your account. Questions, transcripts and relevant resume excerpts go to the selected provider.")
+        note = QLabel("Saved keys are encrypted. Free tiers have limits and may require a key. Local providers need a running local server and downloaded model; LM Studio can optionally require a token.")
         note.setWordWrap(True)
         api_form.addRow(note)
         self.provider = InlineChoice()
         self.provider.setAccessibleName("Provider")
         for code, (label, model, _) in PROVIDERS.items():
-            self.provider.addItem(label, code)
+            self.provider.addItem(provider_label(code), code)
         api_form.addRow("Provider", self.provider)
         self.catalogs = {}
+        self.catalog_errors = {}
+        self._pending_catalog = None
         self.api = KeyField()
         self.show_key = self.api.eye
         key_row = QHBoxLayout()
@@ -150,6 +152,7 @@ class SettingsPage(QWidget):
         self.model = InlineChoice()
         self.model.setAccessibleName("Model")
         self.model.setEditable(True)
+        self.model.popup_closed.connect(self._apply_pending_catalog)
         self.model.setCompleter(None)
         self.model.setInsertPolicy(InlineChoice.InsertPolicy.NoInsert)
         self.model.setSizeAdjustPolicy(InlineChoice.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -346,7 +349,6 @@ class SettingsPage(QWidget):
         self.show_key.setChecked(False)
         self.provider.setCurrentIndex(self.provider.findData(active_provider()))
         self.load_profile()
-        self.api.set_saved(api_key)
         self.key_status.clear()
         self.api_status.clear()
         self.connection_status.setText(status)
@@ -382,20 +384,52 @@ class SettingsPage(QWidget):
         key, model = profile(code)
         self.show_key.setChecked(False)
         self.api.set_saved(key)
+        self.apply_provider_controls()
+        self.model.hidePopup()
+        self._pending_catalog = None
         self.update_models(code, model)
         self.api_status.clear()
+
+    def apply_provider_controls(self):
+        code = self.provider.currentData()
+        self.api.setEnabled(code != "OLLAMA")
+        self.paste.setEnabled(code != "OLLAMA")
+        if code == "OLLAMA":
+            self.api.setPlaceholderText("No API key required")
+        elif code == "LMSTUDIO" and not self.api.has_saved_key:
+            self.api.setPlaceholderText("Optional local server token")
+
+    def _apply_pending_catalog(self):
+        code, self._pending_catalog = self._pending_catalog, None
+        if code is not None:
+            self.update_models(code)
 
     def update_models(self, code, selected=None):
         if self.provider.currentData() != code:
             return
-        current = selected or self.model.currentText().strip() or PROVIDERS[code][1]
+        if self.model.options is not None:
+            self._pending_catalog = code
+            return
+        current = selected if selected is not None else self.model.currentText().strip()
         names = self.catalogs.get(code, [])
-        self.model.hidePopup()
-        self.model.clear()
-        self.model.addItems(list(dict.fromkeys([current, *names])))
-        self.model.setCurrentIndex(0)
-        self.catalog_status.setText(f"{len(names)} models found. You can also enter a model ID."
-                                    if names else "Refresh with your key or type a model ID.")
+        # Preserve the current typed/selected model, including if it is not in the catalog.
+        # Only replace the unsaved local placeholder with a discovered model.
+        if code in LOCAL_PROVIDERS and names and (not current or current == PROVIDERS[code][1]):
+            _, saved = profile(code)
+            if saved == PROVIDERS[code][1] and current not in names:
+                current = names[0]
+        current = current or PROVIDERS[code][1]
+        self.model.blockSignals(True)
+        try:
+            self.model.clear()
+            self.model.addItems(list(dict.fromkeys([current, *names])))
+            self.model.setCurrentIndex(0)
+        finally:
+            self.model.blockSignals(False)
+        self.catalog_status.setText(self.catalog_errors.get(code) or (
+            f"{len(names)} models found. You can also enter a model ID." if names else
+            "Start the local server, download a model, then Refresh." if code in LOCAL_PROVIDERS else
+            "Refresh with your key or type a model ID."))
 
     def feedback(self, text, error=False):
         self.api_status.setStyleSheet("color:#ff949e;" if error else "color:#87e5ba;")

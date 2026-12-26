@@ -305,3 +305,8 @@ answer text, including local transcription and resume lookup. Green means fast (
 or more). The timer stops when text arrives, even while the answer continues. If a
 provider sends the whole answer at once, the time includes the entire generation.
 Cached speech models start loading during recording. First use may require a download.
+
+
+### Local AI providers
+
+Choose **Ollama · Free (local)** or **LM Studio · Free (local)** in Settings. Install the respective local server separately, download a compatible text model and start the server. Refresh lists installed models on localhost (Ollama port 11434, LM Studio port 1234). Ollama needs no key for local inference; LM Studio has optional token authentication. The assistant does not install model weights, silently use another provider, or guarantee low latency on a CPU. Local server settings determine whether inference stays on the device. Cloud free-tier quotas and eligibility vary by provider. Model refresh runs asynchronously on startup and when selecting a configured provider; the current selection is retained if discovery fails.

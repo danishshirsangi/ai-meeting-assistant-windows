@@ -143,6 +143,15 @@ def save_api_key(key, name="GEMINI_API_KEY", model=None):
     _update_config(pairs)
 
 
+def save_local_provider(provider, model, key=None):
+    if provider not in {"OLLAMA", "LMSTUDIO"} or not re.fullmatch(r"[\w.:/-]{1,160}", model):
+        raise ValueError("Invalid local provider or model ID.")
+    name = provider + "_API_KEY"
+    pairs = {"ASSISTANT_PROVIDER": provider, provider + "_MODEL": model}
+    pairs[name] = protect(name, clean_key(key, name)) if key and provider == "LMSTUDIO" else ""
+    _update_config(pairs)
+
+
 DEFAULT_APPEARANCE = {"transparency": 50, "restore_on_hover": False}
 
 

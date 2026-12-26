@@ -16,7 +16,26 @@ PROVIDERS = {
     "MISTRAL": ("Mistral", "mistral-small-latest", "https://api.mistral.ai/v1"),
     "CEREBRAS": ("Cerebras", "gpt-oss-120b", "https://api.cerebras.ai/v1"),
     "DEEPSEEK": ("DeepSeek", "deepseek-v4-flash", "https://api.deepseek.com/v1"),
+    "OLLAMA": ("Ollama", "llama3.2", "http://127.0.0.1:11434/v1"),
+    "LMSTUDIO": ("LM Studio", "local-model", "http://127.0.0.1:1234/v1"),
 }
+
+
+LOCAL_PROVIDERS = {"OLLAMA", "LMSTUDIO"}
+FREE_TIER_PROVIDERS = {"GEMINI", "GROQ", "OPENROUTER", "MISTRAL", "CEREBRAS"}
+
+
+def provider_label(provider):
+    label = PROVIDERS[provider][0]
+    if provider in LOCAL_PROVIDERS:
+        return label + " · Free (local)"
+    if provider in FREE_TIER_PROVIDERS:
+        return label.split(" · Free models")[0] + " · Free tier / paid"
+    return label + " · API billing"
+
+
+def is_configured(client):
+    return getattr(client, "provider", None) in LOCAL_PROVIDERS or bool(client.api_key)
 
 
 def profile(provider):
@@ -25,7 +44,7 @@ def profile(provider):
     selected = saved_api_key(model) or os.getenv(model) or PROVIDERS[provider][1]
     if not re.fullmatch(r"[\w.:/-]{1,160}", selected):
         selected = PROVIDERS[provider][1]
-    return saved_api_key(key) or os.getenv(key), selected
+    return (None if provider == "OLLAMA" else saved_api_key(key) or os.getenv(key)), selected
 
 
 def active_provider():
@@ -50,17 +69,20 @@ class ChatClient:
         self.claude = provider == "ANTHROPIC"
         # A single answer is in flight per client. Reuse TLS connections between turns.
         self._session = requests.Session()
+        if self.provider in LOCAL_PROVIDERS:
+            # Never send local requests or credentials through environment proxies.
+            self._session.trust_env = False
 
     def _request(self, path, payload=None, on_chunk=None):
         headers = ({"x-api-key": self.api_key, "anthropic-version": "2023-06-01"}
-                   if self.claude else {"Authorization": "Bearer " + self.api_key})
+                   if self.claude else ({"Authorization": "Bearer " + self.api_key} if self.api_key else {}))
         stream = on_chunk is not None
         if stream:
             payload = dict(payload, stream=True)
-        request = self._session.request if stream else requests.request
+        request = self._session.request if stream or self.provider in LOCAL_PROVIDERS else requests.request
         try:
             response = request("POST" if payload else "GET", self.root + path,
-                               headers=headers, json=payload, timeout=(8, 90),
+                               headers=headers, json=payload, timeout=(3 if self.provider in LOCAL_PROVIDERS else 8, 90 if payload else 10),
                                stream=stream, allow_redirects=False)
             try:
                 if response.status_code in (401, 403):
@@ -76,9 +98,14 @@ class ChatClient:
                 if stream:
                     response.close()
         except requests.RequestException:
-            raise RuntimeError("Connection interrupted. Check your internet and try again.") from None
+            raise RuntimeError("Local server unavailable. Start Ollama or LM Studio and load a model." if self.provider in LOCAL_PROVIDERS else "Connection interrupted. Check your internet and try again.") from None
 
     def health(self):
+        if self.provider in LOCAL_PROVIDERS:
+            names = fetch_models(self.provider, self.api_key)
+            if self.chat_model not in names:
+                raise ValueError("Choose an installed local model from Refresh.")
+            return {"models": [{"name": name} for name in names]}
         # OpenRouter's public model catalog does not validate credentials.
         data = self._request("/key" if self.provider == "OPENROUTER" else "/models")
         if not isinstance(data.get("data"), (list, dict)):
@@ -157,7 +184,7 @@ def _read_stream(response, on_chunk):
 
 def fetch_models(provider, key):
     """List text-generation candidates without generating content or following redirects."""
-    if not key:
+    if not key and provider not in LOCAL_PROVIDERS:
         return []
     root = PROVIDERS[provider][2]
     params = {}
@@ -169,13 +196,18 @@ def fetch_models(provider, key):
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
         params["limit"] = 100
     else:
-        headers = {"Authorization": "Bearer " + key}
+        headers = {"Authorization": "Bearer " + key} if key else {}
     names = set()
     for _ in range(10):
-        result = requests.get(root + "/models", headers=headers, params=dict(params),
-                              timeout=(4, 10), allow_redirects=False)
+        options = dict(headers=headers, params=dict(params), timeout=(4, 10), allow_redirects=False)
+        if provider in LOCAL_PROVIDERS:
+            with requests.Session() as session:
+                session.trust_env = False
+                result = session.get(root + "/models", **options)
+        else:
+            result = requests.get(root + "/models", **options)
         if result.status_code != 200:
-            raise ValueError("Model list unavailable.")
+            raise ValueError(f"Model list unavailable (HTTP {result.status_code}).")
         data = result.json()
         for item in data.get("models" if provider == "GEMINI" else "data", []):
             if provider == "GEMINI" and "generateContent" not in item.get("supportedGenerationMethods", []):
@@ -187,6 +219,8 @@ def fetch_models(provider, key):
             if not re.fullmatch(r"[\w.:/-]{1,160}", name):
                 continue
             if re.search(r"embed|moderation|whisper|transcri|dall-e|image|realtime|audio|tts|rerank|speech|veo-|imagen-|robotics|computer-use", name, re.I):
+                continue
+            if provider == "OLLAMA" and re.search(r"(?i)(?::cloud|-cloud)(?:$|:)", name):
                 continue
             names.add(name)
         if provider == "GEMINI" and data.get("nextPageToken"):
@@ -200,6 +234,13 @@ def fetch_models(provider, key):
 
 def discover_models(provider, key, generation):
     try:
-        return provider, generation, fetch_models(provider, key)
-    except (ValueError, TypeError, AttributeError, requests.RequestException):
-        return provider, generation, []
+        names = fetch_models(provider, key)
+        error = "" if names else ("No installed text models. Download a model first." if provider in LOCAL_PROVIDERS else "No compatible models returned.")
+        return provider, generation, names, error
+    except requests.RequestException:
+        return provider, generation, [], ("Local server unavailable. Start it and retry." if provider in LOCAL_PROVIDERS else "Model refresh failed: check internet connection or timeout.")
+    except ValueError as exc:
+        message = str(exc) if str(exc).startswith("Model list unavailable (HTTP ") else "Invalid model list response."
+        return provider, generation, [], message
+    except (TypeError, AttributeError, KeyError):
+        return provider, generation, [], "Invalid model list response."

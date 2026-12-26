@@ -15,6 +15,7 @@ def window(qt_app, monkeypatch, tmp_path):
     def offline(*args, **kwargs):
         raise providers.requests.ConnectionError("Offline test")
     monkeypatch.setattr(providers.requests, "get", offline)
+    monkeypatch.setattr(providers.requests.Session, "get", offline)
     monkeypatch.setattr(user_settings, "config_dir", lambda: tmp_path)
     monkeypatch.setattr(ui, "config_dir", lambda: tmp_path)
     monkeypatch.setattr(ui, "profile", lambda name: (None, "gemini-test"))
@@ -127,7 +128,7 @@ def test_paste_and_registration():
     assert key_codes("Ctrl+Alt+R") == (0x4003, 82)
 
 
-@pytest.mark.parametrize("provider", [p for p in providers.PROVIDERS if p != "GEMINI"])
+@pytest.mark.parametrize("provider", [p for p in providers.PROVIDERS if p != "GEMINI" and p not in providers.LOCAL_PROVIDERS])
 def test_chat(provider, monkeypatch):
     client = providers.make_client(provider, "test", providers.PROVIDERS[provider][1])
     def request(method, url, **opts):
@@ -511,3 +512,34 @@ def test_empty_key_eye(window):
     field.eye.setChecked(True)
     field.clear()
     assert not field.eye.isChecked() and not field.eye.isEnabled()
+
+
+def test_refresh_does_not_close_open_model_dropdown(window, qt_app):
+    window._open_settings(api_tab=True)
+    page = window.settings_page
+    page.provider.setCurrentIndex(page.provider.findData("GROQ"))
+    page.catalogs["GROQ"] = ["a-model", "b-model"]
+    page.update_models("GROQ")
+    page.model.showPopup()
+    popup = page.model.options
+    assert popup is not None
+    generation = window.catalog_versions.get("GROQ", 0) + 1
+    window.catalog_versions["GROQ"] = generation
+    window._catalog_ready(("GROQ", generation, ["new-model"], ""))
+    assert page.model.options is popup
+    item = popup.item(1)
+    point = popup.visualItemRect(item).center()
+    QTest.mouseClick(popup.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    qt_app.processEvents()
+    assert page.model.currentText() == "a-model"
+    assert page.model.findText("new-model") >= 0
+
+
+def test_local_provider_ui(window):
+    window._open_settings(api_tab=True)
+    page = window.settings_page
+    page.provider.setCurrentIndex(page.provider.findData("OLLAMA"))
+    assert not page.api.isEnabled() and not page.paste.isEnabled()
+    assert "Free" in page.provider.currentText()
+    page.provider.setCurrentIndex(page.provider.findData("LMSTUDIO"))
+    assert page.api.isEnabled() and "Optional" in page.api.placeholderText()
