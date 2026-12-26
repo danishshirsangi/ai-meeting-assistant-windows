@@ -470,3 +470,44 @@ def test_first_text_latency(window, monkeypatch, elapsed, label):
     window._audio_error("Local transcription failed")
     assert not indicator.timer.isActive()
     assert "Failed" in indicator.accessibleDescription()
+
+
+def test_dropdown_wheel_and_mouse(window, qt_app):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QWheelEvent
+    window._toggle_tools()
+    field = window.microphone
+    field.clear()
+    field.addItems([f"Microphone {i}" for i in range(50)])
+    QTest.mouseClick(field, Qt.MouseButton.LeftButton)
+    qt_app.processEvents()
+    popup = field.options
+    assert popup is not None
+    viewport = popup.viewport()
+    point = viewport.rect().center()
+    event = QWheelEvent(QPointF(point), QPointF(viewport.mapToGlobal(point)), QPoint(),
+                        QPoint(0, -480), Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    QCoreApplication.sendEvent(viewport, event)
+    qt_app.processEvents()
+    assert field.options is popup
+    assert popup.verticalScrollBar().value() > 0
+    item = popup.itemAt(point)
+    assert item is not None
+    index = popup.row(item)
+    QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=point)
+    assert field.currentIndex() == index and field.options is None
+
+
+def test_empty_key_eye(window):
+    field = window.settings_page.api
+    field.set_saved(None)
+    assert not field.eye.isEnabled()
+    field.eye.setChecked(True)
+    assert not field.eye.isChecked()
+    assert field.placeholderText() == "Enter API key"
+    field.setText("secret-example")
+    assert field.eye.isEnabled()
+    field.eye.setChecked(True)
+    field.clear()
+    assert not field.eye.isChecked() and not field.eye.isEnabled()
